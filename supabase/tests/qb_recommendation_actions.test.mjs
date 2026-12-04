@@ -12,6 +12,8 @@ import {
 const secondAdmin = '00000000-0000-0000-0000-000000000004';
 const native = { skip: !process.env.QB_TEST_PG_BIN };
 const embedded = { skip: !process.env.PGLITE_MODULE };
+const catalogue = { skip: native.skip && embedded.skip };
+const withCatalogueFixture = native.skip ? withEmbeddedQbFixture : withNativeQbFixture;
 const stale = /périmée.*Rafraîchis/i;
 const staleRpc = error => error.code === '40001' && stale.test(error.message);
 const reasonOutlet = 'https://api.sleeper.app/v1/players/nfl?position=QB';
@@ -268,8 +270,8 @@ test('a stale weekly override cannot hide the existing team catalogue row when t
   });
 });
 
-test('the catalogue refuses a second row even through a team alias or as an inactive backup', embedded, async () => {
-  await withEmbeddedQbFixture(async db => {
+test('the catalogue refuses a second row even through a team alias or as an inactive backup', catalogue, async () => {
+  await withCatalogueFixture(async db => {
     await migrate(db);
     const before = await db.criticalState();
     await assert.rejects(db.sql(`insert into public.qbs(name,team,espn_athlete_id,active,is_active_starter)
@@ -284,8 +286,8 @@ test('the catalogue refuses a second row even through a team alias or as an inac
   });
 });
 
-test('a signed recent-starter suggestion absorbs only an unreferenced same-team duplicate and keeps all sports data', embedded, async () => {
-  await withEmbeddedQbFixture(async db => {
+test('a signed recent-starter suggestion absorbs only an unreferenced same-team duplicate and keeps all sports data', catalogue, async () => {
+  await withCatalogueFixture(async db => {
     await migrate(db);
     await enableManual(db);
     const candidate = { id: '100', name: 'Backup QB' };
