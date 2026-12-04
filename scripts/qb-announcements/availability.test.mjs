@@ -7,16 +7,21 @@ const time = Date.parse('2026-11-17T17:00:00Z');
 const mariota = { id: '2576980', name: 'Marcus Mariota' };
 const daniels = { id: '4426348', name: 'Jayden Daniels' };
 const allen = { id: '3918298', name: 'Josh Allen' };
+const another = { id: '42', name: 'Another Quarterback' };
 const schedule = { games: [{ id: '5001', teams: ['WAS', 'BUF'], kickoffAt: '2026-11-20T01:15:00Z', phase: 'pre' }] };
 const openedAt = '2026-11-17T13:00:00Z';
 const player = (qb, team, injury_status = null, status = 'Active') =>
   ({ full_name: qb.name, espn_id: qb.id, team, position: 'QB', status, injury_status });
 const data = (injury = null) => ({ a: player(mariota, 'WAS', injury), b: player(daniels, 'WSH'), c: player(allen, 'BUF') });
 const projection = { team: 'WAS', newQB: daniels };
-async function run({ players = data(), sourceState, now = time, proposals = [], fetcher } = {}) {
+async function run({ players = data(), sourceState, now = time, proposals = [], fetcher, recentCandidates = new Map() } = {}) {
   return collectFreeSources({ season: 2026, schedule, baseline: { WAS: mariota, BUF: allen }, sourceState,
     openedAt, allowSleeperFetch: true, now: () => now, fetcher: fetcher ?? (async url => { assert.equal(url, SLEEPER_URL); return Response.json(players); }),
-    projections: async () => ({ decisions: proposals, errors: [] }) });
+    projections: async ({ reviewTeams }) => ({
+      decisions: proposals,
+      recentCandidates: new Map(Array.from(recentCandidates).filter(([team]) => reviewTeams.has(team))),
+      errors: [],
+    }) });
 }
 
 test('unchanged identities are retained without a review for every team; Active is not starter proof', async () => {
@@ -42,6 +47,87 @@ test('confirmed absence without any reliable replacement keeps the team without 
   assert.equal(result.counts.excluded, 1);
   assert.equal(result.decisions[0].newQB, null);
   assert.equal(result.decisions[0].espnAthleteId, null);
+});
+
+test('an absent starter can surface a recent verified starter missing from Sleeper', async () => {
+  const result = await run({
+    players: { a: player(mariota, 'WAS', 'Out'), b: player(another, 'WAS') },
+    recentCandidates: new Map([['WAS', daniels]]),
+  });
+  const [signal] = result.decisions;
+  assert.equal(result.counts.excluded, 1);
+  assert.equal(signal.reason, 'sleeper_unavailable');
+  assert.equal(signal.status, 'ambiguous');
+  assert.equal(signal.title, 'Dernier titulaire connu selon nflverse');
+  assert.deepEqual(signal.newQB, daniels);
+  assert.equal(signal.espnAthleteId, daniels.id);
+});
+
+test('the last actual starter can distinguish two active teammates of a questionable QB', async () => {
+  const result = await run({
+    players: { ...data('Questionable'), d: player(another, 'WAS') },
+    recentCandidates: new Map([['WAS', daniels]]),
+  });
+  const [signal] = result.decisions;
+  assert.equal(result.counts.excluded, 0);
+  assert.deepEqual(result.sourceState.absences, []);
+  assert.equal(signal.reason, 'source_missing');
+  assert.equal(signal.status, 'ambiguous');
+  assert.equal(signal.title, 'Dernier titulaire connu selon nflverse');
+  assert.deepEqual(signal.newQB, daniels);
+});
+
+test('the fixture projection can be suggested when its verified candidate is absent from an incomplete Sleeper cache', async () => {
+  const players = { a: player(mariota, 'WAS', 'Questionable'), b: player(another, 'WAS') };
+  const proposals = [projection];
+  const result = await run({ players, proposals });
+  const [signal] = result.decisions;
+  assert.equal(signal.reason, 'source_missing');
+  assert.equal(signal.title, 'Titulaire projeté selon nflverse');
+  assert.equal(signal.status, 'ambiguous');
+  assert.deepEqual(signal.newQB, daniels);
+  assert.deepEqual(result.sourceState.absences, []);
+
+  const contradictory = await run({ players: { ...players, c: player(daniels, 'BAL') }, proposals });
+  assert.equal(contradictory.decisions[0].newQB, null);
+  const healthy = await run({ players: { ...players, a: player(mariota, 'WAS') }, proposals });
+  assert.equal(healthy.decisions[0].newQB, null);
+
+  result.sourceState.absences.push({ ...daniels, team: 'WAS', since: openedAt, reason: 'sleeper_unavailable' });
+  const previouslyAbsent = await run({
+    sourceState: result.sourceState, proposals, fetcher: async () => assert.fail('Cache must be used'),
+  });
+  assert.equal(previouslyAbsent.decisions[0].newQB, null);
+});
+
+test('a contradictory projection or a conflicting candidate team in Sleeper blocks a suggestion', async () => {
+  const result = await run({
+    players: { ...data('Doubtful'), d: player(another, 'WAS', 'IR') },
+    proposals: [{ team: 'WAS', newQB: another }],
+    recentCandidates: new Map([['WAS', daniels]]),
+  });
+  assert.equal(result.decisions[0].reason, 'source_conflict');
+  assert.equal(result.decisions[0].newQB, null);
+  assert.equal(result.counts.excluded, 0);
+
+  const incompatibleTeam = await run({
+    players: { ...data('Doubtful'), b: player(daniels, 'BAL') },
+    recentCandidates: new Map([['WAS', daniels]]),
+  });
+  assert.equal(incompatibleTeam.decisions[0].newQB, null);
+});
+
+test('a pre-opening snapshot or previously absent backup cannot produce a fallback suggestion', async () => {
+  const first = await run({ players: data('Out') });
+  const stale = structuredClone(first.sourceState);
+  stale.sleeper.attemptedAt = stale.sleeper.fetchedAt = '2026-11-17T12:00:00Z';
+  const recentCandidates = new Map([['WAS', daniels]]);
+  const preOpening = await run({ sourceState: stale, recentCandidates, fetcher: async () => assert.fail('Cache must be used') });
+  assert.equal(preOpening.decisions[0].newQB, null);
+
+  first.sourceState.absences.push({ ...daniels, team: 'WAS', since: openedAt, reason: 'sleeper_unavailable' });
+  const affected = await run({ sourceState: first.sourceState, recentCandidates, fetcher: async () => assert.fail('Cache must be used') });
+  assert.equal(affected.decisions[0].newQB, null);
 });
 
 test('projection alone, depth rank and Active can only produce an Admin review', async () => {

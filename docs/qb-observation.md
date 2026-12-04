@@ -94,9 +94,13 @@ menu, job, ressource AWS ou donnée Production n’a été modifié pour cette �
 L’Observatoire affiche les recommandations de la semaine avant le journal
 technique. Il lit le contexte Admin et les 100 derniers signaux. Le statut du
 QB, les identités, les sources et l’effet éventuel sur le menu sont présentés
-ensemble. Une piste basée sur nflverse et Sleeper reste soumise à une
-confirmation pour le match. Le rapport de blessures nflverse peut corroborer
-une absence, et une annonce explicite du club peut confirmer le titulaire.
+ensemble. Lorsqu’une absence ou une incertitude est signalée par Sleeper,
+l’Observatoire peut suggérer le QB projeté par nflverse même si Sleeper ne
+répertorie pas le candidat. À défaut de projection exploitable, il peut
+proposer le QB qui a débuté le dernier match de cette équipe dans les 14
+derniers jours. Dans les deux cas, l’identité doit concorder avec les
+effectifs nflverse et une contradiction écarte la suggestion. Ces pistes
+restent incertaines et le formulaire « Autre QB » reste disponible.
 
 Le lot visuel utilise les deux lectures Admin déjà présentes en Production.
 Le lot manuel présente le titulaire actuel et le remplaçant potentiel. Pour
@@ -110,10 +114,13 @@ Un changement retrouve l’unique titulaire actif à partir de la colonne
 `qbs.team`, puis met à jour son nom et son identifiant ESPN. Le même UUID
 maintient la réservation. Lorsque le menu automatisé est désactivé, une
 ancienne affectation hebdomadaire ne change pas la ligne retenue.
-La confirmation refuse une collision d’identité ou une modification
-susceptible de réécrire un historique sans snapshot. Une confirmation de
-maintien journalise la décision sans réécrire
-le catalogue. Le journal retient le rapport traité, et les rapports
+La confirmation peut reprendre l’identifiant ESPN d’une ligne excédentaire
+de la même équipe si aucune donnée ne référence son UUID. Elle retire cette
+ligne et met à jour le titulaire dans la même transaction. Une référence
+historique, une collision avec une autre équipe ou un choix sans snapshot
+complet bloque la confirmation. Un maintien vérifie aussi l’identité ESPN
+et journalise la décision sans réécrire le catalogue. Le journal retient
+le rapport traité, et les rapports
 ultérieurs peuvent apporter de nouveaux signalements.
 
 `manual_admin_enabled` est une autorisation indépendante, réservée à la
@@ -127,6 +134,25 @@ après un changement de titulaire. L’admissibilité utilise l’identifiant ES
 du QB qui a joué lorsqu’un rating officiel est disponible. Le titulaire
 sélectionné qui n’a pas joué reste admissible pour une semaine ultérieure,
 sous réserve des autres choix du participant.
+
+### Consolidation du catalogue
+
+La migration `20261204041401_qb_catalogue_team_slots.sql` associe chaque
+fiche canonique à l’équipe résolue depuis `qbs.team`. Une contrainte unique
+empêche un nouvel ajout pour cette équipe, y compris sous un alias. La
+migration conserve les UUID, les données sportives et les lignes
+excédentaires existantes. Ces dernières ne peuvent plus recevoir de nouveau
+choix.
+
+Après accord explicite pour le nettoyage, revérifier les références de
+chaque ligne excédentaire et conserver l’UUID de la fiche canonique. Le
+nettoyage ponctuel sous verrou doit utiliser la fonction privée
+`qb_observation.remove_unreferenced_qb_duplicate` et être annulé si un
+contrôle échoue. Vérifier avant de valider la transaction que les 32 équipes
+ont chacune une fiche, que les titulaires affichés sont identiques, et
+qu’aucun choix, rating, score, historique, classement ou réservation n’a
+changé. L’identité historique conservée par ESPN Athlete ID ne dépend pas
+de la présence d’une ligne excédentaire dans le catalogue.
 
 ### Désactivation des confirmations manuelles
 

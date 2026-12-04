@@ -41,17 +41,18 @@ function menuImpact(recommendation) {
 function Recommendation({ recommendation, menu, now, onRequest, onRefresh }) {
   const { team, teamName, match, candidates, potentialQb } = recommendation;
   const alternatives = candidates.filter(candidate => candidate.id !== potentialQb?.id);
+  const confidenceLabel = CONFIDENCE[recommendation.confidence] ?? CONFIDENCE.uncertain;
   return (
     <article className={styles.recommendation}>
       <header className={styles.recommendationHeader}>
         <h3>{teamName ?? team}{match?.opponent && ` c. ${match.opponent}`}</h3>
       </header>
-      <RecommendationDecision recommendation={recommendation} menu={menu} now={now}
+      <RecommendationDecision recommendation={recommendation} confidenceLabel={confidenceLabel} menu={menu} now={now}
         onRequest={onRequest} onRefresh={onRefresh} />
 
       <details className={styles.review}>
         <summary>Sources et effets</summary>
-        <p><strong>{CONFIDENCE[recommendation.confidence] ?? CONFIDENCE.uncertain}</strong> · {recommendation.justification}</p>
+        <p><strong>{confidenceLabel}</strong> · {recommendation.justification}</p>
         {match?.kickoffAt && <p className={styles.note}>Match le {torontoDate(match.kickoffAt)}</p>}
         {alternatives.length > 0 && <ul className={styles.reviewList} aria-label="Autres pistes">
           {alternatives.map(candidate => <li key={candidate.id}>{candidate.name} · ESPN {candidate.id}</li>)}

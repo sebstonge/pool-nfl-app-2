@@ -57,6 +57,47 @@ test('an expired snapshot, mismatched content and a disallowed redirect fail clo
     url === SCHEDULE_URL ? Response.redirect('https://www.nfl.com/news/test') : metadata(SCHEDULE_URL, compressed), now), /redirect/);
 });
 
+test('recent starter comes only from the latest completed regular fixture in the same season', async () => {
+  const priorGames = `2026,7,REG,401873024,2026-10-20,20:15,ARI,JAX,17,20,00-0035289,00-0036971,Gardner Minshew,Trevor Lawrence
+2026,8,REG,401873025,2026-11-02,20:15,BAL,WAS,7,31,00-0040981,,Joe Fagnano,
+2026,7,REG,401873026,2026-10-31,20:15,WAS,LA,7,10,00-0039910,00-0026498,Jayden Daniels,Matthew Stafford
+2026,8,REG,401873027,2026-10-29,20:15,SEA,LA,,10,00-0039870,00-0026498,Sam Darnold,Matthew Stafford
+2025,8,REG,401873028,2026-11-03,20:15,SEA,ARI,14,14,00-0039870,00-0035289,Sam Darnold,Gardner Minshew
+2026,8,PRE,401873029,2026-11-03,20:15,ARI,JAX,14,14,00-0035289,00-0036971,Gardner Minshew,Trevor Lawrence
+`;
+  const asset = gzipSync(schedules + priorGames);
+  const requests = [];
+  const schedule = await readNflverseWeek(2026, 9, teams, async url => {
+    requests.push(url);
+    return url === SCHEDULE_URL ? new Response(asset) : metadata(SCHEDULE_URL, asset);
+  }, now);
+  assert.deepEqual(schedule.recentStarters, {
+    BAL: { gsis: '00-0040981', name: 'Joe Fagnano' }, LAR: { gsis: '00-0026498', name: 'Matthew Stafford' },
+  });
+  assert.equal(schedule.games.length, 3);
+  assert.equal(requests.length, 2);
+});
+
+test('recent starter needs a team in review and a unique roster identity, and yields to a fixture projection', async () => {
+  const schedule = {
+    games: [{ id: '401873037', teams: ['JAX', 'BAL'], kickoffAt: '2026-11-06T01:15:00Z',
+      qbs: [{ name: '' }, { name: '' }] }],
+    recentStarters: { BAL: { gsis: '00-0040981', name: 'Joe Fagnano' } },
+  };
+  const fetcher = async url => url === rosterUrl ? new Response(rosters) : metadata(rosterUrl, rosters);
+  const inputs = { season: 2026, schedule, baseline, fetcher, now: () => now() + 3_600_000 };
+  const unchanged = await collectNflverse({ ...inputs, fetcher: () => assert.fail('No roster read needed') });
+  assert.equal(unchanged.recentCandidates, undefined);
+  const eligible = await collectNflverse({ ...inputs, reviewTeams: new Set(['BAL']) });
+  assert.deepEqual(eligible.recentCandidates.get('BAL'), { id: '4429582', name: 'Joe Fagnano' });
+  assert.deepEqual(eligible.decisions, []);
+  const fixture = { ...schedule, games: [{ ...schedule.games[0],
+    qbs: [{ name: '' }, { gsis: '00-0049999', name: 'Conflicting Projection' }] }] };
+  const conflict = await collectNflverse({ ...inputs, schedule: fixture, reviewTeams: new Set(['BAL']) });
+  assert.equal(conflict.recentCandidates.has('BAL'), false);
+  assert.match(conflict.errors[0].message, /BAL.*à vérifier/);
+});
+
 test('provider rate limits preserve the retry hint without starting another source', async () => {
   await assert.rejects(readNflverseWeek(2026, 9, teams, async () => new Response('', {
     status: 429, headers: { 'Retry-After': '7200' },

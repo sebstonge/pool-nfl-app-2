@@ -32,12 +32,12 @@ export async function POST(request) {
     const team = qbTeamCode(body?.team);
     if (!/^[A-Z]{2,3}$/.test(team)) return json({ error: 'Équipe requise.' }, 400);
     const lookup = body.operation === 'lookup';
-    const needsEspn = lookup || body.selection !== 'current';
     if (!lookup && (body.operation !== 'confirm' || body.confirmed !== true || !SELECTIONS.has(body.selection) ||
         !UUID.test(body.entryId ?? '') || !UUID.test(body.runId ?? '') || !STATE.test(body.expectedState ?? ''))) {
       return json({ error: 'Confirmation et fiche QB valides requises.' }, 400);
     }
-    if (needsEspn && (!validName(body.name) || (!lookup && !isEspnAthleteId(body.athleteId)))) {
+    const maintaining = !lookup && body.selection === 'current';
+    if (!maintaining && (!validName(body.name) || (!lookup && !isEspnAthleteId(body.athleteId)))) {
       return json({ error: lookup ? 'Saisis le nom complet du QB.' : 'Choisis une identité ESPN vérifiée.' }, 400);
     }
 
@@ -51,11 +51,13 @@ export async function POST(request) {
     if (!lookup && slots[0].reviewState !== body.expectedState) {
       return json({ code: 'stale', error: 'La fiche a changé. Actualise-la avant de confirmer.' }, 409);
     }
-    const matches = needsEspn ? await findEspnQbs(team, body.name, fetch) : [];
+    const name = maintaining ? slots[0].qbName : body.name;
+    const athleteId = maintaining ? slots[0].qbEspnId : body.athleteId;
+    const matches = await findEspnQbs(team, name, fetch);
     if (lookup) return json({ matches: matches.map(qb => ({ ...qb, eligible: true })) });
 
-    const selected = matches.find(qb => qb.id === body.athleteId);
-    if (needsEspn && !selected) {
+    const selected = matches.find(qb => qb.id === athleteId);
+    if (!selected) {
       return json({ error: 'Identité ESPN introuvable pour cette équipe. Relance la recherche.' }, 409);
     }
 
@@ -67,8 +69,8 @@ export async function POST(request) {
       p_expected_state: body.expectedState,
       p_team: team,
       p_confirmed: true,
-      p_athlete_id: selected?.id ?? null,
-      p_athlete_name: selected?.name ?? null,
+      p_athlete_id: maintaining ? null : selected.id,
+      p_athlete_name: maintaining ? null : selected.name,
     });
     if (error?.code === '40001') return json({ code: 'stale', error: 'La fiche a changé. Actualise-la avant de confirmer.' }, 409);
     if (error?.code === '42501') return json({ error: 'Confirmation indisponible pour ce compte ou cette semaine.' }, 403);

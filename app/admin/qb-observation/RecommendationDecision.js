@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { manualQbDecision } from '../../../lib/qb-observation/manualDecision.mjs';
 import styles from './journal.module.css';
 
-export default function RecommendationDecision({ recommendation, menu, now, onRequest, onRefresh }) {
+export default function RecommendationDecision({ recommendation, confidenceLabel, menu, now, onRequest, onRefresh }) {
   const [selection, setSelection] = useState(null);
   const [query, setQuery] = useState('');
   const [matches, setMatches] = useState([]);
@@ -88,11 +88,19 @@ export default function RecommendationDecision({ recommendation, menu, now, onRe
           <strong>{currentName}</strong>
           <span className={styles.note}>{recommendation.currentStatus === 'unavailable' ? 'Absence signalée' : 'Incertain'}</span>
         </button>
-        {potential && <button type="button" className={styles.identityTile} disabled={disabled}
-          aria-pressed={selection?.kind === 'suggested'} onClick={() => choose({ kind: 'suggested', athlete: potential })}>
-          <span className={styles.note}>Remplaçant potentiel</span>
-          <strong>{potential.name}</strong>
-        </button>}
+        {potential ? (
+          <button type="button" className={styles.identityTile} disabled={disabled}
+            aria-pressed={selection?.kind === 'suggested'} onClick={() => choose({ kind: 'suggested', athlete: potential })}>
+            <span className={styles.note}>Remplaçant suggéré</span>
+            <strong>{potential.name}</strong>
+            <span className={styles.note}>{confidenceLabel}</span>
+          </button>
+        ) : (
+          <div className={styles.identityTile}>
+            <span className={styles.note}>Remplaçant suggéré</span>
+            <strong>Aucun candidat crédible</strong>
+          </div>
+        )}
       </div>
 
       <form className={styles.otherRow} onSubmit={lookup}>

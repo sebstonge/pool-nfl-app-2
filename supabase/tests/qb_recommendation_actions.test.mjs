@@ -15,12 +15,17 @@ const embedded = { skip: !process.env.PGLITE_MODULE };
 const stale = /périmée.*Rafraîchis/i;
 const staleRpc = error => error.code === '40001' && stale.test(error.message);
 const reasonOutlet = 'https://api.sleeper.app/v1/players/nfl?position=QB';
+const schedulesOutlet = 'https://github.com/nflverse/nflverse-data/releases/download/schedules/games.csv.gz';
 
 async function migrate(db) {
   const migration = new URL('../migrations/20261124102217_qb_manual_recommendation_review.sql', import.meta.url);
+  const catalogue = new URL('../migrations/20261204041401_qb_catalogue_team_slots.sql', import.meta.url);
+  await db.sql('create table public.qb_history(qb_id uuid not null references public.qbs(id));');
   const before = await db.criticalState();
   await db.sql(await readFile(migration, 'utf8'));
-  assert.deepEqual(await db.criticalState(), before);
+  await db.sql(await readFile(catalogue, 'utf8'));
+  const after = await db.criticalState();
+  assert.deepEqual({ ...after, catalog: after.catalog.map(({ catalogue_team_id, ...row }) => row) }, before);
 }
 
 async function withEmbeddedQbFixture(task) {
@@ -63,7 +68,7 @@ const suggested = { name: 'Suggested QB', id: '101' };
 const flags = async db => JSON.parse(await db.sql(`select jsonb_build_array(
   enabled, automation_enabled, manual_admin_enabled) from qb_observation.regular_menu_config;`));
 
-async function observe(db, { candidate = false, priorState = null } = {}) {
+async function observe(db, { candidate = null, priorState = null, reason = 'sleeper_unavailable', title = null } = {}) {
   // Retain report history but make the next fake observation slot available.
   await db.sql(`update qb_observation.runs set period =
     (select least(coalesce(min(period),0),0)-1 from qb_observation.runs) where period >= 0;`);
@@ -74,24 +79,23 @@ async function observe(db, { candidate = false, priorState = null } = {}) {
   const previousQB = { id, name };
   const observedAt = new Date().toISOString();
   const reportedQB = { ...previousQB, team: 'WAS', status: 'Active', injuryStatus: 'Out' };
-  const newQB = candidate ? suggested : null;
+  const newQB = candidate === true ? suggested : candidate;
   const absences = [{ ...previousQB, team: 'WAS', since: observedAt, reason: 'sleeper_unavailable' }];
   const sleeper = priorState ? priorState.sleeper : {
     attemptedAt: observedAt, fetchedAt: observedAt, players: newQB
       ? [reportedQB, { ...newQB, team: 'WAS', status: 'Active', injuryStatus: null }]
       : [reportedQB],
   };
-  const reason = 'sleeper_unavailable';
   const raw = JSON.stringify({
     mode: 'observation', runId, season, week, revision, firstKickoffAt,
     status: 'completed', observedAt, errors: [],
     decisions: [{ team: 'WAS', match: { id: '5005', opponent: 'BUF', kickoffAt: firstKickoffAt },
-      previousQB, newQB, espnAthleteId: newQB?.id ?? null, url: reasonOutlet,
-      status: 'ambiguous', reason }],
+      previousQB, newQB, espnAthleteId: newQB?.id ?? null, url: title ? schedulesOutlet : reasonOutlet,
+      status: 'ambiguous', reason, title }],
     sourceState: {
       version: 1, observedAt, sleeper,
       absences: priorState?.absences ?? absences,
-      signals: [{ team: 'WAS', key: `exclude:${reason}` }],
+      signals: [{ team: 'WAS', key: reason === 'sleeper_unavailable' ? `exclude:${reason}` : `review:${reason}` }],
     },
   });
   const report = JSON.parse(await db.sql(exchangeSql(signedExchange(db.secret, 'report', raw))));
@@ -264,17 +268,64 @@ test('a stale weekly override cannot hide the existing team catalogue row when t
   });
 });
 
-test('two active catalogue starters for the same team leave the recommendation unconfirmable', embedded, async () => {
+test('the catalogue refuses a second row even through a team alias or as an inactive backup', embedded, async () => {
   await withEmbeddedQbFixture(async db => {
     await migrate(db);
-    const { entry } = await observe(db, { candidate: true });
+    const before = await db.criticalState();
+    await assert.rejects(db.sql(`insert into public.qbs(name,team,espn_athlete_id,active,is_active_starter)
+      values ('New backup','WSH','102',false,false);`), /duplicate key.*qbs_catalogue_team_id_key/i);
+    await assert.rejects(db.sql("update public.qbs set is_active_starter=true where espn_athlete_id='100';"),
+      /fiche existante/i);
+    await assert.rejects(db.sql("update public.qbs set team='BUF' where espn_athlete_id='99';"),
+      /fiche existante/i);
+    const surplus = await qbId(db, '100');
+    await assert.rejects(db.asRole(member, pick(surplus)), /ancienne fiche QB/i);
+    assert.deepEqual(await db.criticalState(), before);
+  });
+});
+
+test('a signed recent-starter suggestion absorbs only an unreferenced same-team duplicate and keeps all sports data', embedded, async () => {
+  await withEmbeddedQbFixture(async db => {
+    await migrate(db);
     await enableManual(db);
+    const candidate = { id: '100', name: 'Backup QB' };
+    const { entry } = await observe(db, {
+      candidate, reason: 'source_missing', title: 'Dernier titulaire connu selon nflverse',
+    });
+    assert.equal(entry.title, 'Dernier titulaire connu selon nflverse');
+    await reserveAndSeedHistory(db);
+    const slot = await qbId(db, '99');
+    const duplicate = await qbId(db, '100');
+    await db.sql(`insert into public.qb_ratings(season,week,qb_id,passer_rating,actual_qb_name,actual_espn_athlete_id)
+      values(2026,3,${quoteSql(slot)},110.7,'Backup QB','100');`);
+    const before = await db.criticalState();
     const card = await readCard(db, entry);
-    await db.sql(`insert into public.qbs(name,team,espn_athlete_id,active,is_active_starter)
-      values ('Second active starter','WSH','102',true,true);`);
-    const row = team(await adminMenu(db));
-    assert.equal(row.qbId, null);
-    assert.equal(row.reviewState, null);
+    await db.sql(`insert into public.qb_history values (${quoteSql(duplicate)});`);
+    await assert.rejects(apply(db, card, 'suggested', { athlete: candidate }), /autre fiche/i);
+    assert.deepEqual(await db.criticalState(), before);
+    assert.deepEqual(await ledger(db), []);
+    await db.sql(`delete from public.qb_history where qb_id = ${quoteSql(duplicate)};`);
+
+    const result = JSON.parse(await apply(db, card, 'suggested', { athlete: candidate }));
+    assert.equal(result.qbId, slot);
+    assert.equal(result.espnAthleteId, '100');
+    const after = await db.criticalState();
+    assert.deepEqual(business(after), business(before));
+    assert.deepEqual(after.catalog, before.catalog.filter(q => q.id !== duplicate).map(q => q.id === slot ?
+      { ...q, name: candidate.name, espn_athlete_id: candidate.id } : q));
+    assert.equal(team(await adminMenu(db)).reserved, true);
+    await assert.rejects(db.asRole(other, pick(slot, other, '100')), /duplicate key/i);
+    assert.deepEqual(await flags(db), [false, false, true]);
+    assert.equal((await ledger(db))[0].qb_id, slot);
+  });
+});
+
+test('an uncertain signal without signed recent-starter evidence cannot confirm a suggestion', embedded, async () => {
+  await withEmbeddedQbFixture(async db => {
+    await migrate(db);
+    await enableManual(db);
+    const { entry } = await observe(db, { candidate: true, reason: 'source_missing' });
+    const card = await readCard(db, entry);
     const before = await db.criticalState();
     await assert.rejects(apply(db, card, 'suggested', { athlete: suggested }), staleRpc);
     assert.deepEqual(await db.criticalState(), before);

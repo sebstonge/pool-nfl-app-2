@@ -1,5 +1,5 @@
 import { collectNflverse, SCHEDULE_URL } from './nflverse.mjs';
-import { emptySourceState, readSleeper, SLEEPER_URL, unavailable } from './sleeper.mjs';
+import { emptySourceState, readSleeper, SLEEPER_URL, supportsNflverseSuggestion, uncertain, unavailable } from './sleeper.mjs';
 
 const name = value => value?.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]/g, '');
 const sameIdentity = (player, qb, team) => player?.id === qb?.id && player.team === team && name(player.name) === name(qb.name);
@@ -12,16 +12,25 @@ export async function collectFreeSources({ season, schedule, baseline, sourceSta
   projections = collectNflverse } ) {
   const state = sourceState ? structuredClone(sourceState) : emptySourceState(now());
   const errors = [];
-  let projected = { decisions: [], errors: [] };
-  try { projected = await projections({ season, schedule, baseline, fetcher, now }); }
-  catch (error) { errors.push(safeError(error)); }
-  errors.push(...projected.errors);
   let refreshed = false, previousPlayers = state.sleeper.players;
   try { ({ refreshed, previousPlayers } = await readSleeper(state, fetcher, now, allowSleeperFetch)); }
   catch (error) { errors.push(safeError(error)); }
-  const fresh = state.sleeper.fetchedAt != null && now() - Date.parse(state.sleeper.fetchedAt) <= 36 * 3_600_000;
+  const age = now() - Date.parse(state.sleeper.fetchedAt);
+  const fresh = age >= 0 && age <= 36 * 3_600_000;
   const scoped = fresh && Date.parse(state.sleeper.fetchedAt) >= Date.parse(openedAt);
   if (!fresh) errors.push({ message: 'Sleeper missing or stale; no new availability inferred', url: 'https://api.sleeper.app/' });
+  const reviewTeams = new Set();
+  if (scoped) {
+    for (const player of state.sleeper.players) {
+      if (sameIdentity(player, baseline[player.team], player.team) && (unavailable(player) || uncertain(player))) {
+        reviewTeams.add(player.team);
+      }
+    }
+  }
+  let projected = { decisions: [], errors: [] };
+  try { projected = await projections({ season, schedule, baseline, fetcher, now, reviewTeams }); }
+  catch (error) { errors.push(safeError(error)); }
+  errors.push(...projected.errors);
   const decisions = [], diagnostics = [];
   for (const game of schedule.games) for (const [side, team] of game.teams.entries()) {
     const current = baseline[team];
@@ -42,7 +51,7 @@ export async function collectFreeSources({ season, schedule, baseline, sourceSta
     const projection = projected.decisions.find(row => row.team === team);
     const candidate = projection?.newQB;
     const candidatePlayer = candidate && state.sleeper.players.find(row => sameIdentity(row, candidate, team));
-    let reason, proposed = null, action = 'retain', url = SLEEPER_URL;
+    let reason, proposed = null, title, action = 'retain', url = SLEEPER_URL;
     if (blocked) {
       action = 'exclude';
       reason = scoped && unavailable(player) && blocked.id === current.id ? 'sleeper_unavailable' : 'sleeper_return_review';
@@ -52,10 +61,18 @@ export async function collectFreeSources({ season, schedule, baseline, sourceSta
       action = 'review'; url = SCHEDULE_URL;
       reason = fresh && candidatePlayer ? (unavailable(candidatePlayer) ? 'source_conflict' : 'nflverse_projection') : 'source_missing';
       if (fresh && candidatePlayer && !unavailable(candidatePlayer)) proposed = candidate;
-    } else if (fresh && unavailable(player) && !scoped) {
+    } else if ((fresh && unavailable(player) && !scoped) || (scoped && uncertain(player))) {
       action = 'review'; reason = 'source_missing';
     } else if (fresh && !player) {
       diagnostics.push({ team, action: 'retain', reason: 'source_missing' }); continue;
+    }
+    // A missing athlete in Sleeper does not invalidate a unique nflverse match.
+    const alternate = projection ? (candidatePlayer ? null : candidate) : projected.recentCandidates?.get(team);
+    if (reviewTeams.has(team) && alternate &&
+        supportsNflverseSuggestion(state.sleeper.players, state.absences, alternate, team)) {
+      proposed = alternate;
+      title = projection ? 'Titulaire projeté selon nflverse' : 'Dernier titulaire connu selon nflverse';
+      url = SCHEDULE_URL;
     }
     diagnostics.push({ team, action, reason: reason ?? (fresh ? 'unchanged' : 'source_missing') });
     if (!reason) continue;
@@ -66,7 +83,7 @@ export async function collectFreeSources({ season, schedule, baseline, sourceSta
         : 'Projection ou identité incertaine; aucune promotion automatique. Vérifier une confirmation liée à ce match.';
     decisions.push({ team, match: { id: game.id, opponent: game.teams[1 - side], kickoffAt: game.kickoffAt },
       previousQB: current, newQB: proposed, espnAthleteId: proposed?.id ?? null, url,
-      status: 'ambiguous', reason, evidence });
+      ...(title ? { title } : {}), status: 'ambiguous', reason, evidence });
   }
   state.observedAt = new Date(now()).toISOString();
   state.signals = diagnostics.map(row => ({ team: row.team, key: `${row.action}:${row.reason}` }));

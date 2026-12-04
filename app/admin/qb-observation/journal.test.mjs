@@ -75,11 +75,13 @@ test('renders the quarterback, probable replacement, evidence and reserved team 
     match: { id: '5001', opponent: 'PHI', kickoffAt: iso(120_000) },
   };
   const journal = { runs: [run], entries: [entry] };
-  const render = context => renderToStaticMarkup(createElement(component.default, { menu: context, journal }));
+  const render = (context, observations = journal) => renderToStaticMarkup(createElement(component.default, {
+    menu: context, journal: observations,
+  }));
 
   const html = render(menu);
   for (const text of ['Recommandations', 'Washington c. PHI', qb.name, replacement.name, 'Probable',
-    'Absence signalée', 'Remplaçant potentiel', 'nflverse', 'Sleeper', 'L’équipe est réservée',
+    'Absence signalée', 'Remplaçant suggéré', 'nflverse', 'Sleeper', 'L’équipe est réservée',
     'les choix soumis sont conservés', 'Lecture seule']) {
     assert.ok(html.includes(text), text);
   }
@@ -93,9 +95,16 @@ test('renders the quarterback, probable replacement, evidence and reserved team 
   const enabled = render(manuallyOpen);
   assert.match(enabled, /Confirmation Admin/);
   assert.match(enabled, /<form/);
-  assert.match(enabled, /<button type="button" class="identityTile" aria-pressed="false"/);
+  assert.match(enabled, /<button type="button" class="identityTile" aria-pressed="false"><span class="note">Titulaire actuel<\/span>/);
+  assert.match(enabled, /<button type="button" class="identityTile" aria-pressed="false"><span class="note">Remplaçant suggéré<\/span><strong>QB proposé<\/strong><span class="note">Probable<\/span>/);
   assert.match(enabled, /Autre QB pour Washington/);
   assert.match(enabled, /disabled=""[^>]*>Confirmer le titulaire<\/button>/);
+
+  const withoutCandidate = render(manuallyOpen, { runs: [run], entries: [{
+    ...entry, newQB: null, espnAthleteId: null,
+  }] });
+  assert.match(withoutCandidate, /<div class="identityTile"><span class="note">Remplaçant suggéré<\/span><strong>Aucun candidat crédible<\/strong><\/div>/);
+  assert.match(withoutCandidate, /Autre QB pour Washington/);
 });
 
 test('player and scoring consumers preserve the captured identity after a catalogue slot changes', async () => {

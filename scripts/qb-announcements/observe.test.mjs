@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -123,6 +124,35 @@ test('a collection crossing the kickoff cannot return a proposal', async () => {
   const value = await report(await handler(request()));
   assert.equal(value.reason, 'first_kickoff_reached');
   assert.deepEqual(value.decisions, []);
+});
+
+test('the worker signs the historical suggestion title and reuses the daily Sleeper cache', async () => {
+  const historical = { name: 'Gardner Minshew', gsis: '00-0035289' };
+  const reportSchedule = { ...schedule, recentStarters: { ARI: historical },
+    games: schedule.games.map(row => ({ ...row, qbs: [{ name: '' }, { name: '' }] })) };
+  const rosterUrl = 'https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_2026.csv';
+  const roster = 'position,team,gsis_id,espn_id,full_name\nQB,ARI,00-0035289,4038524,Gardner Minshew\n';
+  const timestamp = new Date(clock - 3_600_000).toISOString();
+  const state = emptySourceState(clock - 3_600_000);
+  state.sleeper = { attemptedAt: timestamp, fetchedAt: timestamp,
+    players: [{ ...context.baseline.ARI, team: 'ARI', status: 'Active', injuryStatus: 'Questionable' }] };
+  const fetcher = async url => {
+    if (url === rosterUrl) return new Response(roster);
+    assert.ok(url.endsWith('/tags/rosters'));
+    return Response.json({ assets: [{ name: 'roster_2026.csv', browser_download_url: rosterUrl,
+      updated_at: timestamp, digest: `sha256:${createHash('sha256').update(roster).digest('hex')}` }] });
+  };
+  const handler = make({ readSchedule: async () => reportSchedule, fetcher });
+  const value = await report(await handler(request({ ...context, sourceState: state, retryAfterByOrigin: {} })));
+  assert.equal(value.status, 'completed');
+  assert.deepEqual(value.httpRequests, { sources: 2 });
+  assert.equal(value.decisions.length, 1);
+  const [decision] = value.decisions;
+  assert.equal(decision.title, 'Dernier titulaire connu selon nflverse');
+  assert.equal(decision.reason, 'source_missing');
+  assert.equal(decision.status, 'ambiguous');
+  assert.deepEqual(decision.newQB, { id: '4038524', name: 'Gardner Minshew' });
+  assert.deepEqual(value.sourceState.absences, []);
 });
 
 test('signed daily state crosses the Lambda boundary, allows one exact Sleeper GET and blocks other paths', async () => {

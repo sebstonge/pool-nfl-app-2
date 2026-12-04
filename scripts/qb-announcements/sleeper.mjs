@@ -10,6 +10,22 @@ const teamCode = value => ({ WSH: 'WAS', LA: 'LAR', JAC: 'JAX' }[value] ?? value
 const text = value => typeof value === 'string' && value.length <= 64 ? value.trim() : null;
 export const unavailable = player => [player?.status, player?.injuryStatus]
   .some(value => ['OUT', 'IR', 'PUP', 'SUSPENDED'].includes(value?.trim().toUpperCase()));
+export const uncertain = player => [player?.status, player?.injuryStatus]
+  .some(value => ['QUESTIONABLE', 'DOUBTFUL', 'INACTIVE'].includes(value?.trim().toUpperCase()));
+const nameKey = value => value.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+// Missing from this daily cache is inconclusive. An incompatible identity,
+// explicit health concern or unresolved absence blocks a suggestion.
+export function supportsNflverseSuggestion(players, absences, qb, team) {
+  if (absences.some(absence => absence.team === team && absence.id === qb.id)) return false;
+  const matches = players.filter(player => player.id === qb.id ||
+    (player.team === team && nameKey(player.name) === nameKey(qb.name)));
+  if (matches.length === 0) return true;
+  const [player] = matches;
+  return matches.length === 1 && player.id === qb.id && player.team === team &&
+    nameKey(player.name) === nameKey(qb.name) && player.status?.trim().toUpperCase() === 'ACTIVE' &&
+    !player.injuryStatus?.trim();
+}
 
 export function validSourceState(state, now) {
   if (state == null) return true;

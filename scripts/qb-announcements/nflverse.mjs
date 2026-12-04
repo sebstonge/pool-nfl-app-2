@@ -124,9 +124,10 @@ export async function readNflverseWeek(season, week, teams, fetcher, now) {
   const fields = ['season', 'week', 'game_type', 'espn', 'gameday', 'gametime',
     'away_team', 'home_team', 'away_score', 'home_score',
     'away_qb_id', 'home_qb_id', 'away_qb_name', 'home_qb_name'];
-  const data = await readRelease('schedules', 'games.csv.gz', DAY, now(), fetcher);
-  const fixtures = csv(data, fields).filter(row => row.season === String(season) &&
-    row.week === String(week) && row.game_type === 'REG');
+  const checkedAt = now();
+  const data = await readRelease('schedules', 'games.csv.gz', DAY, checkedAt, fetcher);
+  const regularGames = csv(data, fields).filter(row => row.season === String(season) && row.game_type === 'REG');
+  const fixtures = regularGames.filter(row => row.week === String(week));
   const ids = new Set(), clubs = new Set();
   const games = fixtures.map(row => {
     const sides = [team(row.away_team), team(row.home_team)];
@@ -145,17 +146,47 @@ export async function readNflverseWeek(season, week, teams, fetcher, now) {
   });
   if (games.length === 0) throw new Error('NFL week absent from nflverse');
   games.sort((a, b) => a.kickoffAt.localeCompare(b.kickoffAt));
-  return { season, week, games, firstKickoffAt: games[0].kickoffAt };
+
+  // A recent completed game can break a roster tie when the upcoming fixture has
+  // no alternate QB. Use only the most recent result, even if its starter is blank.
+  const lastGames = new Map();
+  for (const row of regularGames) {
+    if (!/^\d+$/.test(row.week) || Number(row.week) >= week ||
+        !/^\d+$/.test(row.away_score) || !/^\d+$/.test(row.home_score)) continue;
+    const startedAt = kickoff(row.gameday, row.gametime);
+    if (!(startedAt < checkedAt && checkedAt - startedAt <= 14 * DAY)) continue;
+    for (const side of ['away', 'home']) {
+      const abbr = team(row[`${side}_team`]);
+      if (!clubs.has(abbr)) continue;
+      const last = lastGames.get(abbr);
+      if (last && last.startedAt > startedAt) continue;
+      const gsis = row[`${side}_qb_id`];
+      const name = row[`${side}_qb_name`].trim();
+      const player = last?.startedAt !== startedAt && gsisId(gsis) && name ? { gsis, name } : null;
+      lastGames.set(abbr, { startedAt, player });
+    }
+  }
+  const recentStarters = Object.fromEntries(Array.from(lastGames)
+    .filter(([, game]) => game.player).map(([abbr, game]) => [abbr, game.player]));
+  return { season, week, games, firstKickoffAt: games[0].kickoffAt, recentStarters };
 }
 
 const comparableName = value => value.normalize('NFKD').toLowerCase().replace(/[^a-z0-9 ]/g, '').trim();
 let rosterCache;
 
-export async function collectNflverse({ season, schedule, baseline, fetcher, now }) {
-  const candidates = schedule.games.flatMap(game => game.teams.map((abbr, side) => ({
-    game, abbr, opponent: game.teams[1 - side], player: game.qbs[side], previous: baseline[abbr],
-  }))).filter(({ player, previous }) => player.name.trim() && previous &&
-    comparableName(player.name) !== comparableName(previous.name));
+export async function collectNflverse({ season, schedule, baseline, reviewTeams = new Set(), fetcher, now }) {
+  const candidates = [];
+  for (const game of schedule.games) for (const [side, abbr] of game.teams.entries()) {
+    const previous = baseline[abbr];
+    if (!previous) continue;
+    const fixtureQb = game.qbs[side];
+    const recentStarter = schedule.recentStarters?.[abbr];
+    const projected = fixtureQb.name.trim() && comparableName(fixtureQb.name) !== comparableName(previous.name);
+    const player = projected ? fixtureQb : reviewTeams.has(abbr) ? recentStarter : null;
+    if (player && comparableName(player.name) !== comparableName(previous.name)) {
+      candidates.push({ game, abbr, opponent: game.teams[1 - side], player, previous, projected });
+    }
+  }
   if (!candidates.length) return { decisions: [], errors: [], counts: { analyzed: schedule.games.length } };
 
   if (rosterCache?.season !== season || now() >= rosterCache.until) {
@@ -163,8 +194,8 @@ export async function collectNflverse({ season, schedule, baseline, fetcher, now
     const players = csv(data, ['position', 'team', 'gsis_id', 'espn_id', 'full_name']);
     rosterCache = { season, until: now() + 3_600_000, players };
   }
-  const decisions = [], errors = [];
-  for (const { game, abbr, opponent, player, previous } of candidates) {
+  const decisions = [], recentCandidates = new Map(), errors = [];
+  for (const { game, abbr, opponent, player, previous, projected } of candidates) {
     const identities = rosterCache.players.filter(row => gsisId(player.gsis) && row.gsis_id === player.gsis &&
       row.position === 'QB' && team(row.team) === abbr && numberId(row.espn_id) &&
       comparableName(row.full_name) === comparableName(player.name));
@@ -175,11 +206,16 @@ export async function collectNflverse({ season, schedule, baseline, fetcher, now
     }
     const [id] = ids;
     if (id === previous.id) continue;
+    const newQB = { id, name: identities[0].full_name };
+    if (!projected) {
+      recentCandidates.set(abbr, newQB);
+      continue;
+    }
     decisions.push({
       team: abbr, match: { id: game.id, opponent, kickoffAt: game.kickoffAt },
-      previousQB: previous, newQB: { id, name: identities[0].full_name },
+      previousQB: previous, newQB,
       espnAthleteId: id, url: SCHEDULE_URL, status: 'ambiguous', reason: 'nflverse_projection',
     });
   }
-  return { decisions, errors, counts: { analyzed: schedule.games.length, ambiguous: decisions.length } };
+  return { decisions, recentCandidates, errors, counts: { analyzed: schedule.games.length, ambiguous: decisions.length } };
 }

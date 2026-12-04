@@ -30,7 +30,8 @@ function harness() {
       assert.deepEqual(args, {});
       assert.deepEqual(options, { get: true });
       return { data: { manualOpen: h.manualOpen,
-        teams: [{ abbr: 'WAS', qbId: h.qbId, reviewState: h.reviewState }] } };
+        teams: [{ abbr: 'WAS', qbId: h.qbId, qbName: 'Jayden Daniels', qbEspnId: '4426348',
+          reviewState: h.reviewState }] } };
     },
   };
   const service = {
@@ -135,10 +136,15 @@ test('a forged ID, a missing slot, a closed window or a stale card never calls t
   assert.deepEqual(h.calls, []);
 });
 
-test('keeping the current QB bypasses ESPN and ignores caller-supplied identity fields', async () => {
+test('keeping the current QB verifies the database identity and ignores caller-supplied identity fields', async () => {
   const h = harness();
-  assert.equal((await h.run({ ...confirm, selection: 'current' })).status, 200);
-  assert.deepEqual(h.rosterCalls, []);
+  const keep = { ...confirm, selection: 'current', name: 'Wrong name', athleteId: '999' };
+  h.candidates = ['999'];
+  assert.equal((await h.run(keep)).status, 409);
+  assert.deepEqual(h.calls, []);
+  h.candidates = ['4426348'];
+  assert.equal((await h.run(keep)).status, 200);
+  assert.equal(h.rosterCalls.length, 2);
   assert.equal(h.calls[0].p_athlete_id, null);
   assert.equal(h.calls[0].p_athlete_name, null);
 });
