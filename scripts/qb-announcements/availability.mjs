@@ -66,9 +66,10 @@ export async function collectFreeSources({ season, schedule, baseline, sourceSta
     } else if (fresh && !player) {
       diagnostics.push({ team, action: 'retain', reason: 'source_missing' }); continue;
     }
-    // A missing athlete in Sleeper does not invalidate a unique nflverse match.
+    // A match-specific projection can differ from a healthy incumbent in the
+    // catalogue. An older start still needs a scoped availability concern.
     const alternate = projection ? (candidatePlayer ? null : candidate) : projected.recentCandidates?.get(team);
-    if (reviewTeams.has(team) && alternate &&
+    if ((projection ? scoped : reviewTeams.has(team)) && alternate &&
         supportsNflverseSuggestion(state.sleeper.players, state.absences, alternate, team)) {
       proposed = alternate;
       title = projection ? 'Titulaire projeté selon nflverse' : 'Dernier titulaire connu selon nflverse';

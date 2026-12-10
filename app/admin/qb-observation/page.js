@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '../../../lib/supabase';
 import { torontoDate } from '../../../lib/notifications/adminLog.mjs';
 import Recommendations from './Recommendations';
@@ -200,18 +200,20 @@ export default function QbObservationPage() {
     setRefresh(value => value + 1);
   }
 
-  async function requestStarter(params) {
+  const requestStarter = useCallback(async (params, signal) => {
     const { data } = await supabase.auth.getSession();
+    signal?.throwIfAborted();
     const token = data?.session?.access_token;
     if (!token) return { ok: false, error: 'Reconnecte-toi pour confirmer.' };
     const response = await fetch('/api/admin/qb-starter', {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(params),
+      signal,
     });
     const result = await response.json();
     return { ok: response.ok, status: response.status, code: result.code, error: result.error, data: result };
-  }
+  }, []);
 
   const journal = result?.data;
   return (

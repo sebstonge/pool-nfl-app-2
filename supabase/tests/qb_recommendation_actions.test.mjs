@@ -18,14 +18,16 @@ const stale = /périmée.*Rafraîchis/i;
 const staleRpc = error => error.code === '40001' && stale.test(error.message);
 const reasonOutlet = 'https://api.sleeper.app/v1/players/nfl?position=QB';
 const schedulesOutlet = 'https://github.com/nflverse/nflverse-data/releases/download/schedules/games.csv.gz';
+const resolutionMigration = new URL('../migrations/20261210004026_qb_weekly_signal_resolution.sql', import.meta.url);
 
-async function migrate(db) {
+async function migrate(db, { resolution = true } = {}) {
   const migration = new URL('../migrations/20261124102217_qb_manual_recommendation_review.sql', import.meta.url);
   const catalogue = new URL('../migrations/20261204041401_qb_catalogue_team_slots.sql', import.meta.url);
   await db.sql('create table public.qb_history(qb_id uuid not null references public.qbs(id));');
   const before = await db.criticalState();
   await db.sql(await readFile(migration, 'utf8'));
   await db.sql(await readFile(catalogue, 'utf8'));
+  if (resolution) await db.sql(await readFile(resolutionMigration, 'utf8'));
   const after = await db.criticalState();
   assert.deepEqual({ ...after, catalog: after.catalog.map(({ catalogue_team_id, ...row }) => row) }, before);
 }
@@ -70,7 +72,9 @@ const suggested = { name: 'Suggested QB', id: '101' };
 const flags = async db => JSON.parse(await db.sql(`select jsonb_build_array(
   enabled, automation_enabled, manual_admin_enabled) from qb_observation.regular_menu_config;`));
 
-async function observe(db, { candidate = null, priorState = null, reason = 'sleeper_unavailable', title = null } = {}) {
+async function observe(db, {
+  candidate = null, priorState = null, reason = 'sleeper_unavailable', title = null, expectCurrent = true,
+} = {}) {
   // Retain report history but make the next fake observation slot available.
   await db.sql(`update qb_observation.runs set period =
     (select least(coalesce(min(period),0),0)-1 from qb_observation.runs) where period >= 0;`);
@@ -91,7 +95,7 @@ async function observe(db, { candidate = null, priorState = null, reason = 'slee
   const raw = JSON.stringify({
     mode: 'observation', runId, season, week, revision, firstKickoffAt,
     status: 'completed', observedAt, errors: [],
-    decisions: [{ team: 'WAS', match: { id: '5005', opponent: 'BUF', kickoffAt: firstKickoffAt },
+    decisions: [{ team: 'WAS', match: { id: String(5000 + week), opponent: 'BUF', kickoffAt: firstKickoffAt },
       previousQB, newQB, espnAthleteId: newQB?.id ?? null, url: title ? schedulesOutlet : reasonOutlet,
       status: 'ambiguous', reason, title }],
     sourceState: {
@@ -104,9 +108,9 @@ async function observe(db, { candidate = null, priorState = null, reason = 'slee
   assert.equal(report.status, 'stored');
   const log = JSON.parse(await db.asRole(admin, 'select public.read_qb_observation_log();'));
   const entry = log.entries.find(row => row.runId === runId);
-  assert.equal(entry?.currentSignal, true);
+  assert.equal(entry?.currentSignal, expectCurrent);
   const state = JSON.parse(await db.scalar(`select source_state from qb_observation.runs where run_id = ${quoteSql(runId)};`));
-  return { entry, state };
+  return { entry, state, baseline };
 }
 
 async function readCard(db, entry) {
@@ -166,10 +170,11 @@ test('manual confirmation is service-only, Admin-authorized, opt-in and independ
   });
 });
 
-test('maintaining the starter leaves the catalogue untouched and a later run can surface the same journal key', embedded, async () => {
-  await withEmbeddedQbFixture(async db => {
+test('a maintained QB and its review remain settled over consecutive equivalent reports', catalogue, async () => {
+  await withCatalogueFixture(async db => {
     await migrate(db);
-    const initial = await observe(db);
+    const reason = 'sleeper_return_review';
+    const initial = await observe(db, { reason });
     await enableManual(db);
     const before = await db.criticalState();
     const card = await readCard(db, initial.entry);
@@ -180,13 +185,105 @@ test('maintaining the starter leaves the catalogue untouched and a later run can
     assert.deepEqual((await adminMenu(db)).reviewed, [{ entryId: card.entryId, runId: card.runId, outcome: 'maintained' }]);
     assert.equal((await ledger(db))[0].actor_id, admin);
     assert.equal((await observationLog(db)).entries.find(row => row.entryId === card.entryId).currentSignal, false);
-    await assert.rejects(apply(db, card, 'current'), staleRpc);
-    const next = await observe(db, { priorState: initial.state });
+    await assert.rejects(apply(db, card, 'current'), stale);
+    const next = await observe(db, { priorState: initial.state, reason, expectCurrent: false });
     assert.equal(next.entry.entryId, card.entryId);
     assert.notEqual(next.entry.runId, card.runId);
-    assert.equal(next.entry.currentSignal, true);
+    const later = await observe(db, { priorState: next.state, reason, expectCurrent: false });
+    assert.deepEqual((await adminMenu(db)).reviewed, [
+      { entryId: later.entry.entryId, runId: later.entry.runId, outcome: 'maintained' },
+    ]);
+    await assert.rejects(apply(db, await readCard(db, later.entry), 'current'), stale);
+    assert.equal((await ledger(db)).length, 1);
+    assert.deepEqual(await db.criticalState(), before);
+  });
+});
+
+test('material candidate evidence reopens a review and the next week starts fresh', catalogue, async () => {
+  await withCatalogueFixture(async db => {
+    await migrate(db);
+    const recent = 'Dernier titulaire connu selon nflverse';
+    const projected = 'Titulaire projeté selon nflverse';
+    const initial = await observe(db);
+    await enableManual(db);
+    await apply(db, await readCard(db, initial.entry), 'current');
+    const firstCandidate = await observe(db, { candidate: true, title: recent, priorState: initial.state });
+    await apply(db, await readCard(db, firstCandidate.entry), 'current');
+    const same = await observe(db, {
+      candidate: true, title: recent, priorState: firstCandidate.state, expectCurrent: false,
+    });
+    const stronger = await observe(db, { candidate: true, title: projected, priorState: same.state });
+    assert.equal(stronger.entry.entryId, firstCandidate.entry.entryId);
+    await apply(db, await readCard(db, stronger.entry), 'current');
+    const nextCandidate = await observe(db, {
+      candidate: { name: 'Different QB', id: '102' }, title: projected, priorState: stronger.state,
+    });
+    assert.notEqual(nextCandidate.entry.entryId, stronger.entry.entryId);
+    await apply(db, await readCard(db, nextCandidate.entry), 'current');
+    const returnedCandidate = await observe(db, { candidate: true, title: projected, priorState: nextCandidate.state });
+    // A previously reviewed candidate can matter again after the Admin
+    // has explicitly ruled on a different candidate in the meantime.
+    assert.equal(returnedCandidate.entry.entryId, stronger.entry.entryId);
+    await db.sql(`update public.settings set current_week=6 where id=1;
+      insert into public.qb_selection_weeks(season,week,started_at) values(2026,6,now()-interval '1 minute');
+      insert into public.games(external_game_id,season,week,home_team,away_team,game_date,is_pool_eligible)
+        values('5006',2026,6,'Washington Commanders','Buffalo Bills',now()+interval '2 days',true);`);
+    const next = await observe(db, { candidate: true, title: projected, priorState: returnedCandidate.state });
+    assert.equal(next.entry.week, 6);
     assert.deepEqual((await adminMenu(db)).reviewed, []);
-    await assert.rejects(apply(db, card, 'current'), staleRpc);
+  });
+});
+
+test('the outgoing run is already settled and later claims use the confirmed catalogue QB', catalogue, async () => {
+  await withCatalogueFixture(async db => {
+    await migrate(db);
+    const initial = await observe(db, { candidate: true });
+    await enableManual(db);
+    const outcome = JSON.parse(await apply(db, await readCard(db, initial.entry), 'suggested', { athlete: suggested }));
+    assert.equal(outcome.espnAthleteId, suggested.id);
+    const before = await db.criticalState();
+    const next = await observe(db, { priorState: initial.state, reason: 'source_missing', expectCurrent: false });
+    assert.deepEqual(next.baseline.WAS, suggested);
+    const later = await observe(db, {
+      priorState: next.state, reason: 'source_missing', expectCurrent: false,
+    });
+    assert.deepEqual(later.baseline.WAS, suggested);
+    assert.equal((await ledger(db)).length, 1);
+    assert.deepEqual(await db.criticalState(), before);
+
+    // Simulate the next allowed source refresh on the replacement, who is
+    // now explicitly out. This must supersede the Admin's earlier choice.
+    await db.sql(`update qb_observation.runs set sleeper_requested_at = sleeper_requested_at - interval '2 days',
+      source_state = jsonb_set(jsonb_set(source_state, '{sleeper,attemptedAt}',
+        to_jsonb(qb_observation.iso(clock_timestamp() - interval '2 days'))), '{sleeper,fetchedAt}',
+        to_jsonb(qb_observation.iso(clock_timestamp() - interval '2 days')))
+      where source_state is not null;`);
+    const injury = await observe(db);
+    assert.deepEqual(injury.baseline.WAS, suggested);
+    assert.equal(injury.entry.reason, 'sleeper_unavailable');
+    assert.deepEqual(await db.criticalState(), before);
+  });
+});
+
+test('migration recognizes older Admin decisions without rewriting their historical log', catalogue, async () => {
+  await withCatalogueFixture(async db => {
+    await migrate(db, { resolution: false });
+    const reason = 'sleeper_return_review';
+    const initial = await observe(db, { reason });
+    await enableManual(db);
+    await apply(db, await readCard(db, initial.entry), 'current');
+    const staleReplay = await observe(db, { priorState: initial.state, reason });
+    const oldLog = await ledger(db);
+    await db.sql(await readFile(resolutionMigration, 'utf8'));
+    assert.deepEqual(await ledger(db), oldLog.map(row => ({ ...row, signal_evidence: null })));
+    const replay = (await observationLog(db)).entries.find(entry => entry.runId === staleReplay.entry.runId);
+    assert.equal(replay.currentSignal, false);
+    assert.equal((await adminMenu(db)).reviewed[0].runId, replay.runId);
+    const next = await observe(db, { priorState: staleReplay.state, reason, expectCurrent: false });
+    assert.equal(next.entry.entryId, replay.entryId);
+    await assert.rejects(db.asRole(admin, 'select * from qb_observation.regular_qb_manual_decisions'), /permission denied/i);
+    assert.equal(await db.scalar(`select has_table_privilege('service_role',
+      'qb_observation.regular_qb_manual_decisions','SELECT')::text`), 'false');
   });
 });
 

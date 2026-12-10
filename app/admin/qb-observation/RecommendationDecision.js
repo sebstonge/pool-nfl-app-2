@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { manualQbDecision } from '../../../lib/qb-observation/manualDecision.mjs';
 import styles from './journal.module.css';
 
@@ -9,12 +9,49 @@ export default function RecommendationDecision({ recommendation, confidenceLabel
   const [pending, setPending] = useState(null);
   const [error, setError] = useState(null);
   const [stale, setStale] = useState(false);
+  const [verification, setVerification] = useState(null);
   const inFlight = useRef(false);
   const decision = manualQbDecision(recommendation, menu, now);
   const currentName = recommendation.currentQb?.name ?? 'QB non identifié';
-  const potential = recommendation.potentialQb;
+  const { id: potentialId, name: potentialName } = recommendation.potentialQb ?? {};
+  const { entryId, runId, expectedState, team } = decision ?? {};
+  const verificationKey = decision && !stale && potentialId
+    ? JSON.stringify([entryId, runId, expectedState, team, potentialId, potentialName])
+    : null;
+  const candidateCheck = verification?.key === verificationKey ? verification : null;
+  const suggested = candidateCheck?.candidate;
+  const suggestionMessage = !potentialId ? 'Aucun candidat crédible'
+    : !verificationKey ? 'Vérification ESPN requise'
+    : candidateCheck?.status === 'missing' ? 'Aucun candidat vérifié par ESPN'
+    : candidateCheck?.status === 'error' ? 'Effectif ESPN indisponible'
+    : 'Vérification ESPN…';
   const busy = Boolean(pending);
   const disabled = !decision || busy || stale;
+  const canConfirm = selection && (selection.kind !== 'suggested' || selection.athlete.id === suggested?.id);
+
+  useEffect(() => {
+    if (!verificationKey) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function verify() {
+      try {
+        const result = await onRequest({
+          operation: 'verify', entryId, runId, expectedState, team, name: potentialName, athleteId: potentialId,
+        }, signal);
+        if (signal.aborted) return;
+        if (result.code === 'stale' || result.status === 423) {
+          setStale(true);
+          return;
+        }
+        const candidate = result.ok && result.data?.candidate?.id === potentialId ? result.data.candidate : null;
+        setVerification({ key: verificationKey, candidate, status: result.ok ? 'missing' : 'error' });
+      } catch {
+        if (!signal.aborted) setVerification({ key: verificationKey, status: 'error' });
+      }
+    }
+    verify();
+    return () => controller.abort();
+  }, [onRequest, verificationKey, entryId, runId, expectedState, team, potentialName, potentialId]);
 
   function choose(next) {
     setSelection(next);
@@ -42,6 +79,10 @@ export default function RecommendationDecision({ recommendation, confidenceLabel
       const result = await onRequest({ ...current, ...params, operation });
       if (!result.ok) {
         if (result.code === 'stale' || result.status === 423) setStale(true);
+        if (result.code === 'identity_mismatch' && params.selection === 'suggested') {
+          setVerification({ key: verificationKey, status: 'missing' });
+          setSelection(null);
+        }
         setError(result.error || 'Vérification indisponible. Réessaie.');
         return;
       }
@@ -67,7 +108,7 @@ export default function RecommendationDecision({ recommendation, confidenceLabel
   }
 
   function confirm() {
-    if (disabled || !selection) return;
+    if (disabled || !canConfirm) return;
     const { kind, athlete } = selection;
     request('confirm', {
       selection: kind,
@@ -88,17 +129,17 @@ export default function RecommendationDecision({ recommendation, confidenceLabel
           <strong>{currentName}</strong>
           <span className={styles.note}>{recommendation.currentStatus === 'unavailable' ? 'Absence signalée' : 'Incertain'}</span>
         </button>
-        {potential ? (
+        {suggested ? (
           <button type="button" className={styles.identityTile} disabled={disabled}
-            aria-pressed={selection?.kind === 'suggested'} onClick={() => choose({ kind: 'suggested', athlete: potential })}>
+            aria-pressed={selection?.kind === 'suggested'} onClick={() => choose({ kind: 'suggested', athlete: suggested })}>
             <span className={styles.note}>Remplaçant suggéré</span>
-            <strong>{potential.name}</strong>
+            <strong>{suggested.name}</strong>
             <span className={styles.note}>{confidenceLabel}</span>
           </button>
         ) : (
           <div className={styles.identityTile}>
             <span className={styles.note}>Remplaçant suggéré</span>
-            <strong>Aucun candidat crédible</strong>
+            <strong>{suggestionMessage}</strong>
           </div>
         )}
       </div>
@@ -124,7 +165,7 @@ export default function RecommendationDecision({ recommendation, confidenceLabel
       </p>}
       {error && <p className={styles.decisionError} role="alert">{error}</p>}
       {stale && <p className={styles.note}>Actualise la fiche avant de confirmer.</p>}
-      <button type="button" className={styles.draftSubmit} onClick={confirm} disabled={disabled || !selection}>
+      <button type="button" className={styles.draftSubmit} onClick={confirm} disabled={disabled || !canConfirm}>
         {pending === 'confirm' ? 'Confirmation…' : 'Confirmer le titulaire'}
       </button>
     </div>

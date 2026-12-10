@@ -91,7 +91,15 @@ test('the fixture projection can be suggested when its verified candidate is abs
   const contradictory = await run({ players: { ...players, c: player(daniels, 'BAL') }, proposals });
   assert.equal(contradictory.decisions[0].newQB, null);
   const healthy = await run({ players: { ...players, a: player(mariota, 'WAS') }, proposals });
-  assert.equal(healthy.decisions[0].newQB, null);
+  assert.deepEqual(healthy.decisions[0].newQB, daniels);
+  assert.equal(healthy.decisions[0].title, 'Titulaire projeté selon nflverse');
+  assert.equal(healthy.counts.excluded, 0);
+  assert.deepEqual(healthy.sourceState.absences, []);
+
+  const oldCache = structuredClone(healthy.sourceState);
+  oldCache.sleeper.attemptedAt = oldCache.sleeper.fetchedAt = '2026-11-17T12:00:00Z';
+  const unscoped = await run({ sourceState: oldCache, proposals, fetcher: async () => assert.fail('Cache must be used') });
+  assert.equal(unscoped.decisions[0].newQB, null);
 
   result.sourceState.absences.push({ ...daniels, team: 'WAS', since: openedAt, reason: 'sleeper_unavailable' });
   const previouslyAbsent = await run({

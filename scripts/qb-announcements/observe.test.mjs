@@ -5,8 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
+import { gzipSync } from 'node:zlib';
 import { createObservationHandler, signObservation } from './observe.mjs';
 import { lambdaAdapter } from './lambda.mjs';
+import { SCHEDULE_URL } from './nflverse.mjs';
 import { packageObserver } from './package-observer.mjs';
 import { emptySourceState, SLEEPER_URL } from './sleeper.mjs';
 
@@ -153,6 +155,47 @@ test('the worker signs the historical suggestion title and reuses the daily Slee
   assert.equal(decision.status, 'ambiguous');
   assert.deepEqual(decision.newQB, { id: '4038524', name: 'Gardner Minshew' });
   assert.deepEqual(value.sourceState.absences, []);
+});
+
+test('week 14 nflverse projection survives a healthy catalogue QB and a missing Sleeper candidate', async () => {
+  const now = Date.parse('2026-12-10T00:22:51Z');
+  const timestamp = '2026-12-09T20:00:00Z';
+  const winston = { id: '2969939', name: 'Jameis Winston' };
+  const state = emptySourceState(Date.parse(timestamp));
+  state.sleeper = { attemptedAt: timestamp, fetchedAt: timestamp,
+    players: [{ ...winston, team: 'NYG', status: 'Active', injuryStatus: null }] };
+  const rosterUrl = 'https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_2026.csv';
+  const roster = 'position,team,gsis_id,espn_id,full_name\nQB,NYG,00-0039923,4433970,J.J. McCarthy\n';
+  const data = gzipSync('season,week,game_type,espn,gameday,gametime,away_team,home_team,away_score,home_score,away_qb_id,home_qb_id,away_qb_name,home_qb_name\n' +
+    '2026,13,REG,401873095,2026-12-06,13:00,SF,NYG,33,23,00-0037834,00-0039923,Brock Purdy,J.J. McCarthy\n' +
+    '2026,14,REG,401873121,2026-12-13,16:25,NYG,SEA,,,00-0039923,00-0034869,J.J. McCarthy,Sam Darnold\n');
+  const asset = (url, body) => Response.json({ assets: [{ name: url.split('/').at(-1), browser_download_url: url,
+    updated_at: timestamp, digest: `sha256:${createHash('sha256').update(body).digest('hex')}` }] });
+  const fetcher = async url => {
+    if (url.endsWith('/tags/schedules')) return asset(SCHEDULE_URL, data);
+    if (url === SCHEDULE_URL) return new Response(data);
+    if (url.endsWith('/tags/rosters')) return asset(rosterUrl, roster);
+    if (url === rosterUrl) return new Response(roster);
+    assert.fail(`Unexpected source ${url}`);
+  };
+  const result = await make({ now: () => now, fetcher })(request({
+    ...context, week: 14, openedAt: '2026-12-08T15:00:00Z', firstKickoffAt: '2026-12-11T01:15:00Z',
+    dispatchedAt: new Date(now).toISOString(), eventIds: ['401873121'], baseline: { NYG: winston },
+    sourceState: state, retryAfterByOrigin: {},
+  }));
+  const value = await report(result);
+  assert.equal(value.status, 'completed');
+  assert.deepEqual(value.httpRequests, { sources: 4 });
+  assert.deepEqual(value.errors, []);
+  assert.deepEqual(value.sourceState.absences, []);
+  assert.equal(value.counts.excluded, 0);
+  assert.equal(value.decisions.length, 1);
+  const [signal] = value.decisions;
+  assert.deepEqual(signal.previousQB, winston);
+  assert.deepEqual(signal.newQB, { id: '4433970', name: 'J.J. McCarthy' });
+  assert.equal(signal.reason, 'source_missing');
+  assert.equal(signal.title, 'Titulaire projeté selon nflverse');
+  assert.equal(signal.status, 'ambiguous');
 });
 
 test('signed daily state crosses the Lambda boundary, allows one exact Sleeper GET and blocks other paths', async () => {

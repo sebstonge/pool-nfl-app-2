@@ -32,11 +32,14 @@ export async function POST(request) {
     const team = qbTeamCode(body?.team);
     if (!/^[A-Z]{2,3}$/.test(team)) return json({ error: 'Équipe requise.' }, 400);
     const lookup = body.operation === 'lookup';
-    if (!lookup && (body.operation !== 'confirm' || body.confirmed !== true || !SELECTIONS.has(body.selection) ||
-        !UUID.test(body.entryId ?? '') || !UUID.test(body.runId ?? '') || !STATE.test(body.expectedState ?? ''))) {
+    const verify = body.operation === 'verify';
+    const confirm = body.operation === 'confirm';
+    if ((!lookup && !verify && !confirm) ||
+        (confirm && (body.confirmed !== true || !SELECTIONS.has(body.selection))) ||
+        (!lookup && (!UUID.test(body.entryId ?? '') || !UUID.test(body.runId ?? '') || !STATE.test(body.expectedState ?? '')))) {
       return json({ error: 'Confirmation et fiche QB valides requises.' }, 400);
     }
-    const maintaining = !lookup && body.selection === 'current';
+    const maintaining = confirm && body.selection === 'current';
     if (!maintaining && (!validName(body.name) || (!lookup && !isEspnAthleteId(body.athleteId)))) {
       return json({ error: lookup ? 'Saisis le nom complet du QB.' : 'Choisis une identité ESPN vérifiée.' }, 400);
     }
@@ -57,8 +60,9 @@ export async function POST(request) {
     if (lookup) return json({ matches: matches.map(qb => ({ ...qb, eligible: true })) });
 
     const selected = matches.find(qb => qb.id === athleteId);
+    if (verify) return json({ candidate: selected ?? null });
     if (!selected) {
-      return json({ error: 'Identité ESPN introuvable pour cette équipe. Relance la recherche.' }, 409);
+      return json({ code: 'identity_mismatch', error: 'Identité ESPN introuvable pour cette équipe. Relance la recherche.' }, 409);
     }
 
     const { data, error } = await service.rpc('manage_regular_qb_recommendation', {

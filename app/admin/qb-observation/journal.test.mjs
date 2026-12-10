@@ -27,15 +27,16 @@ test('recommendations are prioritized and require a deliberate submission', asyn
   assert.match(panel, /Sources et effets/);
   assert.match(panel, /frozen \? <p>/);
   assert.match(decision, /request\('lookup',/);
-  assert.match(decision, /if \(disabled \|\| !selection\) return/);
+  assert.match(decision, /if \(disabled \|\| !canConfirm\) return/);
   assert.match(decision, /request\('confirm', [\s\S]+confirmed: true/);
   assert.match(decision, /Actualise la fiche avant de confirmer/);
 });
 
-test('renders the quarterback, probable replacement, evidence and reserved team in an inspection-only panel', async () => {
+test('shows a suggestion only after pre-verification and distinguishes a mismatch from an ESPN outage', async () => {
   const { createRequire } = await import('node:module');
   const require = createRequire(import.meta.url);
-  const { createElement } = require('react');
+  const react = require('react');
+  const { createElement } = react;
   const { renderToStaticMarkup } = require('react-dom/server');
   const { transform } = require('next/dist/build/swc');
   const styles = new Proxy({}, { get: (_, name) => (name === '__esModule' ? false : name) });
@@ -49,7 +50,18 @@ test('renders the quarterback, probable replacement, evidence and reserved team 
     new Function('require', 'exports', code)(id => id.endsWith('.css') ? styles : resolve(id), component);
     return component;
   }
-  const decision = await compile('./RecommendationDecision.js', require);
+  const decisionState = new Map();
+  let nextState;
+  let verificationEffect;
+  const decisionHooks = {
+    ...react,
+    useState(initial) {
+      const index = nextState++;
+      return [decisionState.has(index) ? decisionState.get(index) : initial, value => decisionState.set(index, value)];
+    },
+    useEffect(effect) { verificationEffect = effect; },
+  };
+  const decision = await compile('./RecommendationDecision.js', id => id === 'react' ? decisionHooks : require(id));
   const component = await compile('./Recommendations.js', id => id === './RecommendationDecision' ? decision : require(id));
 
   const now = Date.now();
@@ -75,16 +87,30 @@ test('renders the quarterback, probable replacement, evidence and reserved team 
     match: { id: '5001', opponent: 'PHI', kickoffAt: iso(120_000) },
   };
   const journal = { runs: [run], entries: [entry] };
-  const render = (context, observations = journal) => renderToStaticMarkup(createElement(component.default, {
-    menu: context, journal: observations,
-  }));
+  const calls = [];
+  let response = { ok: true, data: { candidate: replacement } };
+  const render = (context, observations = journal) => {
+    nextState = 0;
+    verificationEffect = undefined;
+    return renderToStaticMarkup(createElement(component.default, {
+      menu: context, journal: observations,
+      onRequest: async params => { calls.push(params); return response; },
+    }));
+  };
+  const verifyAndRender = async context => {
+    verificationEffect();
+    await Promise.resolve();
+    return render(context);
+  };
 
   const html = render(menu);
-  for (const text of ['Recommandations', 'Washington c. PHI', qb.name, replacement.name, 'Probable',
+  for (const text of ['Recommandations', 'Washington c. PHI', qb.name, 'Vérification ESPN requise', 'Probable',
     'Absence signalée', 'Remplaçant suggéré', 'nflverse', 'Sleeper', 'L’équipe est réservée',
     'les choix soumis sont conservés', 'Lecture seule']) {
     assert.ok(html.includes(text), text);
   }
+  verificationEffect();
+  assert.equal(calls.length, 0);
   assert.match(html, /disabled=""[^>]*>Confirmer le titulaire<\/button>/);
   assert.doesNotMatch(html, /<details[^>]+open|>Confirmé</);
   assert.match(render({ ...menu, firstKickoffAt: iso(-1) }), /Menu gelé/);
@@ -96,9 +122,34 @@ test('renders the quarterback, probable replacement, evidence and reserved team 
   assert.match(enabled, /Confirmation Admin/);
   assert.match(enabled, /<form/);
   assert.match(enabled, /<button type="button" class="identityTile" aria-pressed="false"><span class="note">Titulaire actuel<\/span>/);
-  assert.match(enabled, /<button type="button" class="identityTile" aria-pressed="false"><span class="note">Remplaçant suggéré<\/span><strong>QB proposé<\/strong><span class="note">Probable<\/span>/);
+  assert.match(enabled, /Vérification ESPN…/);
+  assert.doesNotMatch(enabled, /QB proposé/);
   assert.match(enabled, /Autre QB pour Washington/);
   assert.match(enabled, /disabled=""[^>]*>Confirmer le titulaire<\/button>/);
+
+  const verified = await verifyAndRender(manuallyOpen);
+  assert.deepEqual(calls, [{
+    operation: 'verify', entryId: 'entry', runId: 'run', expectedState: 'b'.repeat(64),
+    team: 'WAS', name: replacement.name, athleteId: replacement.id,
+  }]);
+  assert.match(verified, /<button type="button" class="identityTile" aria-pressed="false"><span class="note">Remplaçant suggéré<\/span><strong>QB proposé<\/strong><span class="note">Probable<\/span>/);
+
+  const withNewState = char => ({ ...menu, manualOpen: true,
+    teams: [{ ...menu.teams[0], reviewState: char.repeat(64) }] });
+  const changed = withNewState('c');
+  assert.doesNotMatch(render(changed), /QB proposé/);
+  response = { ok: true, data: { candidate: null } };
+  const mismatch = await verifyAndRender(changed);
+  assert.match(mismatch, /Aucun candidat vérifié par ESPN/);
+  assert.doesNotMatch(mismatch, /QB proposé/);
+  assert.match(mismatch, /Autre QB pour Washington/);
+
+  const unavailable = withNewState('d');
+  render(unavailable);
+  response = { ok: false, status: 502 };
+  const failed = await verifyAndRender(unavailable);
+  assert.match(failed, /Effectif ESPN indisponible/);
+  assert.doesNotMatch(failed, /QB proposé/);
 
   const withoutCandidate = render(manuallyOpen, { runs: [run], entries: [{
     ...entry, newQB: null, espnAthleteId: null,

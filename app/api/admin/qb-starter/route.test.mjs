@@ -17,11 +17,12 @@ const confirm = {
   entryId, runId, expectedState, confirmed: true,
 };
 const lookup = { operation: 'lookup', team: 'WAS', name: 'Jayden Daniels' };
+const verify = { ...lookup, operation: 'verify', athleteId: '4426348', entryId, runId, expectedState };
 
 function harness() {
   const h = {
     actor, admin: true, manualOpen: true, qbId: actor, reviewState: expectedState,
-    candidates: ['4426348'], calls: [], rosterCalls: [], error: null,
+    candidates: ['4426348'], calls: [], rosterCalls: [], error: null, espnError: false,
   };
   const auth = {
     auth: { getUser: async () => ({ data: { user: h.actor ? { id: h.actor } : null } }) },
@@ -67,6 +68,7 @@ function harness() {
   };
   const fetcher = async url => {
     h.rosterCalls.push(url);
+    if (h.espnError) return new Response('', { status: 503 });
     return Response.json({
       status: 'success', season: { year: 2026 },
       team: { id: '28', abbreviation: 'WSH', name: 'Commanders', displayName: 'Washington Commanders' },
@@ -95,6 +97,7 @@ test('only authenticated Admin can read ESPN or confirm', async () => {
   h.actor = actor;
   h.admin = false;
   assert.equal((await h.run(lookup)).status, 403);
+  assert.equal((await h.run(verify)).status, 403);
   assert.deepEqual(h.rosterCalls, []);
   assert.deepEqual(h.calls, []);
 });
@@ -107,6 +110,48 @@ test('lookup returns the verified candidates for preview without writing', async
   assert.deepEqual(await response.json(), { matches: h.candidates.map(id => ({
     id, name: 'Jayden Daniels', team: 'WAS', position: 'QB', eligible: true,
   })) });
+  assert.deepEqual(h.calls, []);
+});
+
+test('pre-verification returns only the exact candidate or an explicit mismatch without writing', async () => {
+  const h = harness();
+  h.candidates = ['23', '4426348'];
+  const verified = await h.run(verify);
+  assert.equal(verified.status, 200);
+  assert.deepEqual(await verified.json(), { candidate: {
+    id: '4426348', name: 'Jayden Daniels', team: 'WAS', position: 'QB',
+  } });
+  h.candidates = ['23'];
+  const mismatch = await h.run(verify);
+  assert.equal(mismatch.status, 200);
+  assert.deepEqual(await mismatch.json(), { candidate: null });
+  h.espnError = true;
+  assert.equal((await h.run(verify)).status, 502);
+  assert.deepEqual(h.calls, []);
+});
+
+test('pre-verification rejects an invalid, stale or frozen card before querying ESPN', async () => {
+  const h = harness();
+  assert.equal((await h.run({ ...verify, entryId: null })).status, 400);
+  assert.equal((await h.run({ ...verify, athleteId: null })).status, 400);
+  h.reviewState = '0'.repeat(64);
+  const stale = await h.run(verify);
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).code, 'stale');
+  h.manualOpen = false;
+  assert.equal((await h.run(verify)).status, 423);
+  assert.deepEqual(h.rosterCalls, []);
+  assert.deepEqual(h.calls, []);
+});
+
+test('a suggested QB still needs ESPN verification at the final confirmation', async () => {
+  const h = harness();
+  assert.equal((await h.run(verify)).status, 200);
+  h.candidates = ['23'];
+  const response = await h.run({ ...confirm, selection: 'suggested' });
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).code, 'identity_mismatch');
+  assert.equal(h.rosterCalls.length, 2);
   assert.deepEqual(h.calls, []);
 });
 
