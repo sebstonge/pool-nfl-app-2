@@ -1,0 +1,52 @@
+name: QB PostgreSQL native validation
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/qb-native-validation.yml'
+      - 'scripts/qb-announcements/**'
+      - 'supabase/migrations/**'
+      - 'supabase/tests/**'
+
+permissions:
+  contents: read
+
+jobs:
+  native-postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check out the exact PR head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Run the QB and regular-results database tests
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          npm install --prefix "$RUNNER_TEMP/qb-pglite" \
+            --ignore-scripts --no-audit --no-fund --save-exact @electric-sql/pglite@0.5.8
+          mkdir "$RUNNER_TEMP/qb-source"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/qb-source"
+          postgres_image="postgres:17.12-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7"
+          docker run --rm --network none --user postgres \
+            --cap-drop ALL --security-opt no-new-privileges \
+            --volume "$RUNNER_TEMP/qb-source:/repo:ro" \
+            --volume "$RUNNER_TEMP/qb-pglite:/test-deps:ro" \
+            --volume "$(command -v node):/usr/local/bin/node:ro" \
+            --workdir /repo --entrypoint /usr/local/bin/node \
+            --env QB_TEST_PG_BIN=/usr/lib/postgresql/17/bin \
+            --env PGLITE_MODULE=/test-deps/node_modules/@electric-sql/pglite/dist/index.js \
+            "$postgres_image" --test --test-concurrency=1 --test-reporter=tap \
+            supabase/tests/qb_recommendation_actions.test.mjs \
+            supabase/tests/qb_native_concurrency.test.mjs \
+            supabase/tests/qb_native_transport.test.mjs \
+            supabase/tests/regular_results_automation.test.mjs \
+            | tee "$RUNNER_TEMP/qb-native.tap"
+          grep -Fx "# skipped 0" "$RUNNER_TEMP/qb-native.tap"
