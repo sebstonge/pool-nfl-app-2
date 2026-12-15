@@ -2,11 +2,23 @@
 -- Structured report rows are refreshed in place as the worker observes them.
 begin;
 
-alter table qb_observation.regular_qb_manual_decisions add column signal_evidence jsonb;
+-- Bound the wait for existing confirmations and leave a failed install atomic.
+set local lock_timeout = '3s';
+set local statement_timeout = '15s';
 
--- Use athlete IDs, settled source provenance, and reported availability.
--- Dates, run IDs, and diagnostic prose do not describe a new signal.
-create function qb_observation.regular_qb_signal_evidence(
+alter table qb_observation.regular_qb_manual_decisions add column if not exists signal_evidence jsonb;
+
+create or replace function qb_observation.regular_qb_absence_since(
+  p_source_state jsonb, p_team text, p_athlete text
+) returns timestamptz language sql stable set search_path = '' as $$
+  select max(qb_observation.parse_iso(absence->>'since'))
+  from jsonb_array_elements(coalesce(p_source_state->'absences', '[]'::jsonb)) absence
+  where absence->>'team' = p_team and absence->>'id' = p_athlete
+$$;
+
+-- Only the normalized start of an absence identifies a new episode. Polling
+-- timestamps, run IDs and diagnostic prose are not evidence of a new episode.
+create or replace function qb_observation.regular_qb_signal_evidence(
   p_signal jsonb, p_source_state jsonb, p_team text, p_confirmed_athlete text
 ) returns jsonb language sql stable set search_path = '' as $$
   select jsonb_build_object(
@@ -17,6 +29,8 @@ create function qb_observation.regular_qb_signal_evidence(
       when p_signal->>'title' = 'Titulaire projeté selon nflverse' then 2
       else 3 end,
     'conflict', p_signal->>'reason' = 'source_conflict',
+    'absence_since', qb_observation.iso(qb_observation.regular_qb_absence_since(
+      p_source_state, p_team, p_confirmed_athlete)),
     'availability', coalesce((
       select max(case
         when upper(btrim(p.value->>'status')) in ('OUT','IR','PUP','SUSPENDED')
@@ -32,7 +46,7 @@ create function qb_observation.regular_qb_signal_evidence(
   )
 $$;
 
-create function qb_observation.snapshot_regular_qb_signal() returns trigger
+create or replace function qb_observation.snapshot_regular_qb_signal() returns trigger
 language plpgsql set search_path = '' as $$
 begin
   select qb_observation.regular_qb_signal_evidence(e.decision, r.source_state, e.team, new.athlete_id)
@@ -44,21 +58,21 @@ begin
 end
 $$;
 
-create trigger snapshot_regular_qb_signal
+create or replace trigger snapshot_regular_qb_signal
   before insert on qb_observation.regular_qb_manual_decisions
   for each row execute function qb_observation.snapshot_regular_qb_signal();
 
 -- The source key records the prior and candidate IDs and reason. Its optional
--- seventh component is an absence timestamp. It is sufficient to recognize a
--- replay of a pre-migration decision without rewriting the historical log.
-create function qb_observation.stable_structured_qb_key(p_key text) returns text
+-- seventh component is a team-level timestamp. Compare athlete-level absence
+-- episodes separately, using the immutable source state of the reviewed run.
+create or replace function qb_observation.stable_structured_qb_key(p_key text) returns text
 language sql immutable strict set search_path = '' as $$
   select case when split_part(p_key, ':', 1) = 'structured'
     then array_to_string((string_to_array(p_key, ':'))[1:6], ':')
     else p_key end
 $$;
 
-create function qb_observation.regular_qb_resolved_signal(p_entry qb_observation.entries)
+create or replace function qb_observation.regular_qb_resolved_signal(p_entry qb_observation.entries)
 returns text language sql stable set search_path = '' as $$
   with last_review as (
     select d.*
@@ -78,29 +92,44 @@ returns text language sql stable set search_path = '' as $$
   cross join lateral (values (
     qb_observation.regular_qb_signal_evidence(p_entry.decision, current.source_state, p_entry.team, d.athlete_id)
   )) latest(facts)
+  cross join lateral (values (coalesce(d.signal_evidence,
+    qb_observation.regular_qb_signal_evidence(p_entry.decision, previous.source_state, p_entry.team, d.athlete_id)
+  ))) reviewed(facts)
   where (d.entry_id = p_entry.id and d.run_id = p_entry.run_id) or (
     -- A decision has authority only while the named QB is the current baseline.
     d.athlete_id = p_entry.decision->'previousQB'->>'id'
+    and (latest.facts->>'availability')::integer <= (reviewed.facts->>'availability')::integer
+    and not coalesce(qb_observation.parse_iso(latest.facts->>'absence_since') > coalesce(
+      qb_observation.parse_iso(reviewed.facts->>'absence_since'),
+      qb_observation.parse_iso(previous.source_state->>'observedAt'),
+      d.confirmed_at
+    ), false)
     and case when d.signal_evidence is null then
       qb_observation.stable_structured_qb_key(old_entry.source_key)
         = qb_observation.stable_structured_qb_key(p_entry.source_key)
-      and (latest.facts->>'availability')::integer <= (qb_observation.regular_qb_signal_evidence(
-        p_entry.decision, previous.source_state, p_entry.team, d.athlete_id
-      )->>'availability')::integer
+      or (
+        -- A legacy swap changes the key even when the collector only repeats
+        -- the outgoing QB's same signed, sticky absence on the new baseline.
+        d.previous_athlete_id <> d.athlete_id
+        and p_entry.decision->>'reason' = 'sleeper_return_review'
+        and p_entry.decision->'newQB'->>'id' is null
+        and qb_observation.regular_qb_absence_since(previous.source_state, p_entry.team, d.previous_athlete_id)
+          = qb_observation.regular_qb_absence_since(current.source_state, p_entry.team, d.previous_athlete_id)
+      )
     else
-      (latest.facts->>'availability')::integer <= (d.signal_evidence->>'availability')::integer
-      and (not (latest.facts->>'conflict')::boolean or (d.signal_evidence->>'conflict')::boolean)
+      (not (latest.facts->>'conflict')::boolean or (reviewed.facts->>'conflict')::boolean)
       and (
         latest.facts->>'candidate' is null or (
-          latest.facts->>'candidate' = d.signal_evidence->>'candidate'
-          and (latest.facts->>'candidate_strength')::integer <= (d.signal_evidence->>'candidate_strength')::integer
+          latest.facts->>'candidate' = reviewed.facts->>'candidate'
+          and (latest.facts->>'candidate_strength')::integer <= (reviewed.facts->>'candidate_strength')::integer
         )
       )
     end
   )
 $$;
 
-revoke all on function qb_observation.regular_qb_signal_evidence(jsonb,jsonb,text,text),
+revoke all on function qb_observation.regular_qb_absence_since(jsonb,text,text),
+  qb_observation.regular_qb_signal_evidence(jsonb,jsonb,text,text),
   qb_observation.snapshot_regular_qb_signal(), qb_observation.stable_structured_qb_key(text),
   qb_observation.regular_qb_resolved_signal(qb_observation.entries)
   from public, anon, authenticated, service_role, authenticator;

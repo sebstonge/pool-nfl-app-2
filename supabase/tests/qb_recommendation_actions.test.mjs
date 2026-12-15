@@ -72,39 +72,56 @@ const suggested = { name: 'Suggested QB', id: '101' };
 const flags = async db => JSON.parse(await db.sql(`select jsonb_build_array(
   enabled, automation_enabled, manual_admin_enabled) from qb_observation.regular_menu_config;`));
 
-async function observe(db, {
-  candidate = null, priorState = null, reason = 'sleeper_unavailable', title = null, expectCurrent = true,
-} = {}) {
+async function claimObservation(db) {
   // Retain report history but make the next fake observation slot available.
   await db.sql(`update qb_observation.runs set period =
     (select least(coalesce(min(period),0),0)-1 from qb_observation.runs) where period >= 0;`);
   const claim = JSON.parse(await db.sql(exchangeSql(signedExchange(db.secret, 'claim'))));
   assert.equal(claim.status, 'claimed');
-  const { runId, season, week, revision, firstKickoffAt, baseline } = claim.payload;
+  return claim.payload;
+}
+
+function observationReport(db, claim, {
+  candidate = null, priorState = null, reason = 'sleeper_unavailable', title = null, injuryStatus = 'Out',
+} = {}) {
+  const { runId, season, week, revision, firstKickoffAt, baseline } = claim;
   const { id, name } = baseline.WAS;
   const previousQB = { id, name };
   const observedAt = new Date().toISOString();
-  const reportedQB = { ...previousQB, team: 'WAS', status: 'Active', injuryStatus: 'Out' };
+  const reportedQB = { ...previousQB, team: 'WAS', status: 'Active', injuryStatus };
   const newQB = candidate === true ? suggested : candidate;
-  const absences = [{ ...previousQB, team: 'WAS', since: observedAt, reason: 'sleeper_unavailable' }];
+  const absences = injuryStatus === 'Out'
+    ? [{ ...previousQB, team: 'WAS', since: observedAt, reason: 'sleeper_unavailable' }]
+    : [];
   const sleeper = priorState ? priorState.sleeper : {
     attemptedAt: observedAt, fetchedAt: observedAt, players: newQB
       ? [reportedQB, { ...newQB, team: 'WAS', status: 'Active', injuryStatus: null }]
       : [reportedQB],
   };
+  const decisions = [{
+    team: 'WAS', match: { id: String(5000 + week), opponent: 'BUF', kickoffAt: firstKickoffAt },
+    previousQB, newQB, espnAthleteId: newQB?.id ?? null, url: title ? schedulesOutlet : reasonOutlet,
+    status: 'ambiguous', reason, title,
+  }];
   const raw = JSON.stringify({
     mode: 'observation', runId, season, week, revision, firstKickoffAt,
     status: 'completed', observedAt, errors: [],
-    decisions: [{ team: 'WAS', match: { id: String(5000 + week), opponent: 'BUF', kickoffAt: firstKickoffAt },
-      previousQB, newQB, espnAthleteId: newQB?.id ?? null, url: title ? schedulesOutlet : reasonOutlet,
-      status: 'ambiguous', reason, title }],
+    decisions,
     sourceState: {
       version: 1, observedAt, sleeper,
       absences: priorState?.absences ?? absences,
-      signals: [{ team: 'WAS', key: reason === 'sleeper_unavailable' ? `exclude:${reason}` : `review:${reason}` }],
+      signals: decisions.map(({ team }) => ({
+        team, key: reason === 'sleeper_unavailable' ? `exclude:${reason}` : `review:${reason}`,
+      })),
     },
   });
-  const report = JSON.parse(await db.sql(exchangeSql(signedExchange(db.secret, 'report', raw))));
+  return exchangeSql(signedExchange(db.secret, 'report', raw));
+}
+
+async function observe(db, { expectCurrent = true, ...options } = {}) {
+  const claim = await claimObservation(db);
+  const { runId, baseline } = claim;
+  const report = JSON.parse(await db.sql(observationReport(db, claim, options)));
   assert.equal(report.status, 'stored');
   const log = JSON.parse(await db.asRole(admin, 'select public.read_qb_observation_log();'));
   const entry = log.entries.find(row => row.runId === runId);
@@ -112,6 +129,13 @@ async function observe(db, {
   const state = JSON.parse(await db.scalar(`select source_state from qb_observation.runs where run_id = ${quoteSql(runId)};`));
   return { entry, state, baseline };
 }
+
+const expireSleeperClaim = db => db.sql(`update qb_observation.runs
+  set sleeper_requested_at = sleeper_requested_at - interval '25 hours',
+      source_state = jsonb_set(jsonb_set(source_state, '{sleeper,attemptedAt}',
+        to_jsonb(qb_observation.iso(clock_timestamp() - interval '25 hours'))), '{sleeper,fetchedAt}',
+        to_jsonb(qb_observation.iso(clock_timestamp() - interval '25 hours')))
+  where source_state is not null;`);
 
 async function readCard(db, entry) {
   const menu = await adminMenu(db);
@@ -242,10 +266,10 @@ test('the outgoing run is already settled and later claims use the confirmed cat
     const outcome = JSON.parse(await apply(db, await readCard(db, initial.entry), 'suggested', { athlete: suggested }));
     assert.equal(outcome.espnAthleteId, suggested.id);
     const before = await db.criticalState();
-    const next = await observe(db, { priorState: initial.state, reason: 'source_missing', expectCurrent: false });
+    const next = await observe(db, { priorState: initial.state, reason: 'sleeper_return_review', expectCurrent: false });
     assert.deepEqual(next.baseline.WAS, suggested);
     const later = await observe(db, {
-      priorState: next.state, reason: 'source_missing', expectCurrent: false,
+      priorState: next.state, reason: 'sleeper_return_review', expectCurrent: false,
     });
     assert.deepEqual(later.baseline.WAS, suggested);
     assert.equal((await ledger(db)).length, 1);
@@ -253,15 +277,92 @@ test('the outgoing run is already settled and later claims use the confirmed cat
 
     // Simulate the next allowed source refresh on the replacement, who is
     // now explicitly out. This must supersede the Admin's earlier choice.
-    await db.sql(`update qb_observation.runs set sleeper_requested_at = sleeper_requested_at - interval '2 days',
-      source_state = jsonb_set(jsonb_set(source_state, '{sleeper,attemptedAt}',
-        to_jsonb(qb_observation.iso(clock_timestamp() - interval '2 days'))), '{sleeper,fetchedAt}',
-        to_jsonb(qb_observation.iso(clock_timestamp() - interval '2 days')))
-      where source_state is not null;`);
+    await expireSleeperClaim(db);
     const injury = await observe(db);
     assert.deepEqual(injury.baseline.WAS, suggested);
     assert.equal(injury.entry.reason, 'sleeper_unavailable');
     assert.deepEqual(await db.criticalState(), before);
+  });
+});
+
+test('a repeat after a pre-migration replacement recognizes the prior decision on the new starter baseline', catalogue, async () => {
+  await withCatalogueFixture(async db => {
+    await migrate(db, { resolution: false });
+    const initial = await observe(db, { candidate: true });
+    await enableManual(db);
+    await reserveAndSeedHistory(db);
+    const slotId = await qbId(db, '99');
+    const outcome = JSON.parse(await apply(db, await readCard(db, initial.entry), 'suggested', { athlete: suggested }));
+    assert.equal(outcome.qbId, slotId);
+    assert.equal(outcome.outcome, 'confirmed');
+    const before = await db.criticalState();
+    const oldLog = await ledger(db);
+    await db.sql(await readFile(resolutionMigration, 'utf8'));
+    const firstRepeat = await observe(db, { priorState: initial.state, reason: 'sleeper_return_review', expectCurrent: false });
+    assert.deepEqual(firstRepeat.baseline.WAS, suggested);
+    assert.deepEqual(firstRepeat.state.absences, initial.state.absences);
+    assert.notEqual(firstRepeat.entry.entryId, initial.entry.entryId);
+    const secondRepeat = await observe(db, { priorState: firstRepeat.state, reason: 'sleeper_return_review', expectCurrent: false });
+    assert.equal(secondRepeat.entry.entryId, firstRepeat.entry.entryId);
+    assert.notEqual(secondRepeat.entry.runId, firstRepeat.entry.runId);
+    assert.ok((await adminMenu(db)).reviewed.some(({ runId, outcome }) =>
+      runId === secondRepeat.entry.runId && outcome === 'confirmed'));
+    await assert.rejects(apply(db, await readCard(db, secondRepeat.entry), 'current'), stale);
+    assert.deepEqual(await ledger(db), oldLog.map(row => ({ ...row, signal_evidence: null })));
+    assert.deepEqual(await db.criticalState(), before);
+    assert.equal(team(await adminMenu(db)).reserved, true);
+
+    await expireSleeperClaim(db);
+    const replacementAbsence = await observe(db);
+    assert.deepEqual(replacementAbsence.baseline.WAS, suggested);
+    assert.ok(replacementAbsence.state.absences.some(({ id }) => id === suggested.id));
+    assert.deepEqual(await db.criticalState(), before);
+  });
+});
+
+test('a new absence of the same severity reopens a review only after a recorded recovery', catalogue, async () => {
+  await withCatalogueFixture(async db => {
+    await migrate(db);
+    await enableManual(db);
+    const initial = await observe(db);
+    const before = await db.criticalState();
+    await apply(db, await readCard(db, initial.entry), 'current');
+    await expireSleeperClaim(db);
+    const continuing = await observe(db, { expectCurrent: false });
+    assert.deepEqual(continuing.state.absences, initial.state.absences);
+    assert.equal(continuing.entry.entryId, initial.entry.entryId);
+
+    await expireSleeperClaim(db);
+    const recovery = await observe(db, { reason: 'sleeper_return_review', injuryStatus: null, expectCurrent: false });
+    assert.equal(recovery.state.sleeper.players[0].injuryStatus, null);
+    assert.deepEqual(recovery.state.absences, initial.state.absences);
+    await expireSleeperClaim(db);
+    const relapse = await observe(db);
+    assert.equal(relapse.state.sleeper.players[0].injuryStatus, 'Out');
+    assert.ok(Date.parse(relapse.state.absences[0].since) > Date.parse(initial.state.absences[0].since));
+    assert.notEqual(relapse.entry.entryId, initial.entry.entryId);
+    const repeatedRelapse = await observe(db, { priorState: relapse.state });
+    assert.equal(repeatedRelapse.entry.entryId, relapse.entry.entryId);
+    assert.ok(!(await adminMenu(db)).reviewed.some(({ runId }) => runId === repeatedRelapse.entry.runId));
+    await apply(db, await readCard(db, repeatedRelapse.entry), 'current');
+    await observe(db, { priorState: repeatedRelapse.state, expectCurrent: false });
+    assert.equal((await ledger(db)).length, 2);
+    assert.deepEqual(await db.criticalState(), before);
+  });
+});
+
+test('an established absence reopens a maintained questionable signal even without a new candidate', catalogue, async () => {
+  await withCatalogueFixture(async db => {
+    await migrate(db);
+    await enableManual(db);
+    const doubtful = await observe(db, { reason: 'source_missing', injuryStatus: 'Questionable' });
+    await apply(db, await readCard(db, doubtful.entry), 'current');
+    await observe(db, { priorState: doubtful.state, reason: 'source_missing', expectCurrent: false });
+    await expireSleeperClaim(db);
+    const unavailable = await observe(db);
+    assert.equal(unavailable.state.sleeper.players[0].injuryStatus, 'Out');
+    assert.equal(unavailable.entry.reason, 'sleeper_unavailable');
+    assert.equal((await ledger(db)).length, 1);
   });
 });
 
@@ -284,6 +385,51 @@ test('migration recognizes older Admin decisions without rewriting their histori
     await assert.rejects(db.asRole(admin, 'select * from qb_observation.regular_qb_manual_decisions'), /permission denied/i);
     assert.equal(await db.scalar(`select has_table_privilege('service_role',
       'qb_observation.regular_qb_manual_decisions','SELECT')::text`), 'false');
+  });
+});
+
+test('the migration can be retried after rollback and reapplied without changing existing permissions or rows', catalogue, async () => {
+  await withCatalogueFixture(async db => {
+    await migrate(db, { resolution: false });
+    await enableManual(db);
+    const { entry } = await observe(db);
+    await apply(db, await readCard(db, entry), 'current');
+    const before = await db.criticalState();
+    const oldLog = await ledger(db);
+    const migrationSql = await readFile(resolutionMigration, 'utf8');
+    const permissions = () => db.scalar(`select jsonb_object_agg(roles.role_name, jsonb_build_array(
+      has_function_privilege(roles.role_name,'public.read_regular_qb_menu_admin()','EXECUTE'),
+      has_function_privilege(roles.role_name,'public.manage_regular_qb_recommendation(uuid,text,uuid,uuid,text,text,boolean,text,text)','EXECUTE'),
+      has_function_privilege(roles.role_name,'qb_observation.current_projection(qb_observation.entries)','EXECUTE'),
+      has_table_privilege(roles.role_name,'qb_observation.regular_qb_manual_decisions','SELECT'),
+      has_table_privilege(roles.role_name,'qb_observation.regular_qb_manual_decisions','INSERT')
+    )) from (values ('anon'), ('authenticated'), ('service_role'), ('authenticator')) roles(role_name);`);
+    const triggerCount = name => db.scalar(`select count(*) from pg_trigger
+      where tgrelid = 'qb_observation.regular_qb_manual_decisions'::regclass and tgname = ${quoteSql(name)};`);
+    const beforePermissions = await permissions();
+    await db.sql(migrationSql.replace(/commit;\s*$/i, 'rollback;'));
+    assert.equal(await triggerCount('snapshot_regular_qb_signal'), '0');
+    assert.deepEqual(await ledger(db), oldLog);
+
+    await db.sql(migrationSql);
+    await db.sql(migrationSql);
+    assert.equal(await triggerCount('snapshot_regular_qb_signal'), '1');
+    assert.equal(await db.scalar(`select count(*) from pg_trigger
+      where tgrelid = 'qb_observation.regular_qb_manual_decisions'::regclass
+        and tgname = 'manual_regular_qb_freeze' and tgdeferrable and tginitdeferred;`), '1');
+    assert.equal(await permissions(), beforePermissions);
+    assert.equal(await db.scalar(`select relrowsecurity::text from pg_class
+      where oid = 'qb_observation.regular_qb_manual_decisions'::regclass;`), 'true');
+    assert.equal(await db.scalar(`select count(*) from pg_proc p
+      cross join (values ('anon'), ('authenticated'), ('service_role'), ('authenticator')) roles(role_name)
+      where p.pronamespace = 'qb_observation'::regnamespace
+        and p.proname in ('regular_qb_absence_since', 'regular_qb_signal_evidence', 'snapshot_regular_qb_signal',
+          'stable_structured_qb_key', 'regular_qb_resolved_signal')
+        and has_function_privilege(roles.role_name,p.oid,'EXECUTE');`), '0');
+    await assert.rejects(db.asRole(admin, 'select * from qb_observation.regular_qb_manual_decisions'), /permission denied/i);
+    assert.deepEqual(await ledger(db), oldLog.map(row => ({ ...row, signal_evidence: null })));
+    assert.deepEqual(await db.criticalState(), before);
+    assert.deepEqual(await flags(db), [false, false, true]);
   });
 });
 
@@ -505,6 +651,27 @@ function completion(result) {
   return result;
 }
 
+test('the migration times out behind a journal writer and can be retried after the lock is released', native, async () => {
+  await withNativeQbFixture(async db => {
+    await migrate(db, { resolution: false });
+    const initial = await observe(db);
+    await enableManual(db);
+    await apply(db, await readCard(db, initial.entry), 'current');
+    const oldLog = await ledger(db);
+    const migration = await readFile(resolutionMigration, 'utf8');
+    const writer = startSession(db, 'qb_resolution_journal_holder', null,
+      'lock table qb_observation.regular_qb_manual_decisions in row exclusive mode; select pg_sleep(5);');
+    await untilWaiting(db, 'qb_resolution_journal_holder', "wait_event = 'PgSleep'");
+    const installing = db.startSql(`set application_name = 'qb_resolution_install';\n${migration}`).done.catch(error => error);
+    await untilWaiting(db, 'qb_resolution_install', "wait_event_type = 'Lock'");
+    assert.match((await installing).message, /lock timeout/i);
+    assert.deepEqual(await ledger(db), oldLog);
+    completion(await writer);
+    await db.sql(migration);
+    assert.deepEqual(await ledger(db), oldLog.map(row => ({ ...row, signal_evidence: null })));
+  });
+});
+
 test('a second Admin can update the slot before a waiting Admin confirms an old card', native, async () => {
   await withNativeQbFixture(async db => {
     await migrate(db);
@@ -524,6 +691,42 @@ test('a second Admin can update the slot before a waiting Admin confirms an old 
     const after = await db.criticalState();
     assert.equal((await ledger(db))[0].actor_id, secondAdmin);
     assert.deepEqual(business(after), business(before));
+  });
+});
+
+test('a pending signed report cannot undo a concurrent manual confirmation or reopen its repeated signal', native, async () => {
+  await withNativeQbFixture(async db => {
+    await migrate(db);
+    const initial = await observe(db, { candidate: true });
+    await enableManual(db);
+    await reserveAndSeedHistory(db);
+    const before = await db.criticalState();
+    const card = await readCard(db, initial.entry);
+    const claim = await claimObservation(db);
+    assert.equal(claim.baseline.WAS.id, '99');
+    const winner = startSession(db, 'qb_resolution_admin', null, `set role service_role;
+      ${actionSql(card, 'suggested', { athlete: suggested })}
+      select pg_sleep(3);`);
+    await untilWaiting(db, 'qb_resolution_admin', "wait_event = 'PgSleep'");
+    const harvest = db.startSql(`set application_name = 'qb_resolution_harvest';
+      ${observationReport(db, claim, { priorState: initial.state, candidate: true })}`).done.catch(error => error);
+    await untilWaiting(db, 'qb_resolution_harvest', "wait_event_type = 'Lock'");
+    assert.equal(JSON.parse(completion(await winner)).espnAthleteId, suggested.id);
+    assert.equal(JSON.parse(completion(await harvest)).status, 'stored');
+    const staleEntry = (await observationLog(db)).entries.find(({ runId }) => runId === claim.runId);
+    assert.equal(staleEntry.reason, 'stale_baseline');
+    assert.equal(staleEntry.currentSignal, false);
+
+    const repeat = await observe(db, { priorState: initial.state, reason: 'sleeper_return_review', expectCurrent: false });
+    assert.deepEqual(repeat.baseline.WAS, suggested);
+    assert.equal((await ledger(db)).length, 1);
+    assert.equal(team(await adminMenu(db)).reserved, true);
+    const after = await db.criticalState();
+    assert.deepEqual(business(after), business(before));
+    assert.deepEqual(after.catalog, before.catalog.map(q => q.espn_athlete_id === '99'
+      ? { ...q, name: suggested.name, espn_athlete_id: suggested.id }
+      : q));
+    assert.deepEqual(await flags(db), [false, false, true]);
   });
 });
 
