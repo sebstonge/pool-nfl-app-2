@@ -9,6 +9,7 @@ const supabase=regularClient(rawSupabase);
 import { useEffect, useMemo, useState } from "react";
 import { supabase as rawSupabase } from "../../lib/supabase";
 import PersonalSelectionTime from "./PersonalSelectionTime";
+import { QbName, isUncertain, useQbUncertainty } from "./QbUncertainty";
 import BottomNav from "../components/BottomNav";
 import useSeasonalTheme from "../components/seasonal/useSeasonalTheme";
 import HistoryBadge from "../components/HistoryBadge";
@@ -1557,6 +1558,7 @@ export default function Matchs() {
     qbMenuOpen,
     setQbMenuOpen,
   ] = useState(false);
+  const uncertainty = useQbUncertainty(supabase, user?.id, currentWeek, qbMenuOpen);
 
   const [
     existingQbPick,
@@ -3200,6 +3202,8 @@ export default function Matchs() {
      RENDER
      ========================================================= */
 
+  const markedSelection = isMobile && isUncertain(selectedQb, uncertainty);
+
     return (
     <main
       className={`page${pageClassName ? ` ${pageClassName}` : ""}`}
@@ -3354,10 +3358,7 @@ export default function Matchs() {
                         1.1,
                     }}
                   >
-                    {
-                      displayedQb
-                        ?.name
-                    }
+                    <QbName qb={displayedQb} selected={selectedSnapshot} uncertainty={uncertainty} />
                   </h2>
 
                   {/* =============================================
@@ -4181,7 +4182,7 @@ export default function Matchs() {
                                   "nowrap",
                               }}
                             >
-                              {selectedQb.name}
+                              <QbName qb={selectedQb} uncertainty={uncertainty} />
                             </strong>
 
                             <img
@@ -4400,7 +4401,7 @@ export default function Matchs() {
                                         "nowrap",
                                     }}
                                   >
-                                    {qb.name}
+                                    <QbName qb={qb} uncertainty={uncertainty} />
                                   </strong>
 
                                   <img
@@ -4515,7 +4516,7 @@ export default function Matchs() {
                             lineHeight: 1.1,
                           }}
                         >
-                          {selectedQb.name}
+                          <QbName qb={selectedQb} uncertainty={uncertainty} />
                         </h3>
 
                         <div
@@ -4929,17 +4930,17 @@ export default function Matchs() {
                         alignItems: "center",
                         justifyContent:
                           "space-between",
-                        gap: 10,
+                        gap: markedSelection ? 4 : 10,
                         cursor: "pointer",
                         textAlign: "left",
                         overflow: "hidden",
                         paddingLeft:
                           isMobile
-                            ? 14
+                            ? (markedSelection ? 8 : 14)
                             : undefined,
                         paddingRight:
                           isMobile
-                            ? 14
+                            ? (markedSelection ? 8 : 14)
                             : undefined,
                       }}
                     >
@@ -4951,7 +4952,7 @@ export default function Matchs() {
                               "center",
                             justifyContent:
                               "space-between",
-                            gap: 10,
+                            gap: markedSelection ? 4 : 10,
                             minWidth: 0,
                             flex: 1,
                           }}
@@ -4962,7 +4963,7 @@ export default function Matchs() {
                                 "flex",
                               alignItems:
                                 "center",
-                              gap: 8,
+                              gap: markedSelection ? 4 : 8,
                               minWidth: 0,
                               overflow:
                                 "hidden",
@@ -4972,7 +4973,7 @@ export default function Matchs() {
                               style={{
                                 fontSize:
                                   isMobile
-                                    ? 15
+                                    ? (markedSelection ? 14 : 15)
                                     : 16,
                                 overflow:
                                   "hidden",
@@ -4982,7 +4983,7 @@ export default function Matchs() {
                                   "nowrap",
                               }}
                             >
-                              {selectedQb.name}
+                              <QbName qb={selectedQb} uncertainty={uncertainty} />
                             </strong>
 
                             <img
@@ -5109,6 +5110,7 @@ export default function Matchs() {
 
                         {availableQbs.map(
                           (qb) => {
+                            const marked = isMobile && isUncertain(qb, uncertainty);
                             const average =
                               qbSeasonAverages[
                                 String(
@@ -5176,7 +5178,7 @@ export default function Matchs() {
                                     isMobile
                                       ? "12px 14px"
                                       : "12px 18px",
-                                  gap: 12,
+                                  gap: marked ? 6 : 12,
                                   background:
                                     selectedQbId ===
                                     qb.id
@@ -5199,7 +5201,8 @@ export default function Matchs() {
                                       "flex",
                                     alignItems:
                                       "center",
-                                    gap: 8,
+                                    gap: marked ? 4 : 8,
+                                    flexWrap: marked ? "wrap" : "nowrap",
                                     minWidth: 0,
                                     flex: 1,
                                     overflow:
@@ -5223,51 +5226,53 @@ export default function Matchs() {
                                         "nowrap",
                                     }}
                                   >
-                                    {qb.name}
+                                    <QbName qb={qb} uncertainty={uncertainty} />
                                   </strong>
 
-                                  <img
-                                    src={getTeamLogo(
-                                      qb.team
-                                    )}
-                                    alt={qb.team}
-                                    style={{
-                                      width:
-                                        isMobile
-                                          ? 22
-                                          : 28,
-                                      height:
-                                        isMobile
-                                          ? 22
-                                          : 28,
-                                      objectFit:
-                                        "contain",
-                                      flexShrink: 0,
-                                    }}
-                                  />
-
-                                  {opponent && (
-                                    <span
+                                  <span style={{ display: marked ? "inline-flex" : "contents", alignItems: "center", gap: 4 }}>
+                                    <img
+                                      src={getTeamLogo(
+                                        qb.team
+                                      )}
+                                      alt={qb.team}
                                       style={{
-                                        color:
-                                          "#94a3b8",
-                                        fontSize:
+                                        width:
                                           isMobile
-                                            ? 11
-                                            : 13,
-                                        fontWeight:
-                                          700,
-                                        whiteSpace:
-                                          "nowrap",
+                                            ? 22
+                                            : 28,
+                                        height:
+                                          isMobile
+                                            ? 22
+                                            : 28,
+                                        objectFit:
+                                          "contain",
                                         flexShrink: 0,
                                       }}
-                                    >
-                                      {isHome
-                                        ? "vs"
-                                        : "@"}{" "}
-                                      {opponent}
-                                    </span>
-                                  )}
+                                    />
+
+                                    {opponent && (
+                                      <span
+                                        style={{
+                                          color:
+                                            "#94a3b8",
+                                          fontSize:
+                                            isMobile
+                                              ? 11
+                                              : 13,
+                                          fontWeight:
+                                            700,
+                                          whiteSpace:
+                                            "nowrap",
+                                          flexShrink: 0,
+                                        }}
+                                      >
+                                        {isHome
+                                          ? "vs"
+                                          : "@"}{" "}
+                                        {opponent}
+                                      </span>
+                                    )}
+                                  </span>
                                 </div>
 
                                 <span

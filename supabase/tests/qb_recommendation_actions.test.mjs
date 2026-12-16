@@ -19,6 +19,9 @@ const staleRpc = error => error.code === '40001' && stale.test(error.message);
 const reasonOutlet = 'https://api.sleeper.app/v1/players/nfl?position=QB';
 const schedulesOutlet = 'https://github.com/nflverse/nflverse-data/releases/download/schedules/games.csv.gz';
 const resolutionMigration = new URL('../migrations/20261210004026_qb_weekly_signal_resolution.sql', import.meta.url);
+const uncertaintyMigration = new URL('../migrations/20261216161141_regular_qb_uncertainty.sql', import.meta.url);
+const uncertainty = async (db, week = 5, actor = member, season = 2026) =>
+  JSON.parse(await db.asRole(actor, `select public.read_regular_qb_uncertainty(${season},${week});`));
 
 async function migrate(db, { resolution = true } = {}) {
   const migration = new URL('../migrations/20261124102217_qb_manual_recommendation_review.sql', import.meta.url);
@@ -27,7 +30,10 @@ async function migrate(db, { resolution = true } = {}) {
   const before = await db.criticalState();
   await db.sql(await readFile(migration, 'utf8'));
   await db.sql(await readFile(catalogue, 'utf8'));
-  if (resolution) await db.sql(await readFile(resolutionMigration, 'utf8'));
+  if (resolution) {
+    await db.sql(await readFile(resolutionMigration, 'utf8'));
+    await db.sql(await readFile(uncertaintyMigration, 'utf8'));
+  }
   const after = await db.criticalState();
   assert.deepEqual({ ...after, catalog: after.catalog.map(({ catalogue_team_id, ...row }) => row) }, before);
 }
@@ -194,6 +200,101 @@ test('manual confirmation is service-only, Admin-authorized, opt-in and independ
   });
 });
 
+test('participant Q returns only the starter identity to confirmed members, including on a submitted pick', catalogue, async () => {
+  await withCatalogueFixture(async db => {
+    await migrate(db);
+    const slot = await qbId(db, '99');
+    const before = await reserveAndSeedHistory(db);
+    assert.deepEqual(await uncertainty(db), {});
+    await observe(db, { candidate: true, injuryStatus: 'Questionable', reason: 'nflverse_projection' });
+    assert.deepEqual(await uncertainty(db), { [slot]: '99' });
+    assert.deepEqual(await uncertainty(db, 5, other), { [slot]: '99' });
+    assert.deepEqual(await uncertainty(db, 5, secondAdmin), {});
+    assert.deepEqual(await uncertainty(db, 4), {});
+    assert.deepEqual(await uncertainty(db, 5, member, 2025), {});
+    await assert.rejects(db.sql('set role anon; select public.read_regular_qb_uncertainty(2026,5);'), /permission denied/i);
+    await assert.rejects(db.asRole(member, 'select * from qb_observation.entries;'), /permission denied/i);
+    await assert.rejects(db.asRole(member, 'select * from qb_observation.regular_qb_manual_decisions;'), /permission denied/i);
+    await assert.rejects(db.asRole(member, 'select public.read_qb_observation_log();'), /admin/i);
+    assert.deepEqual(await flags(db), [false, false, false]);
+    assert.deepEqual(await db.criticalState(), before);
+  });
+});
+
+test('participant Q freezes at the first kickoff, ignoring a repeated report received late', catalogue, async () => {
+  await withCatalogueFixture(async db => {
+    await migrate(db);
+    await enableManual(db);
+    const slot = await qbId(db, '99');
+    const initial = await observe(db, { reason: 'source_missing', injuryStatus: 'Questionable' });
+    const pending = await claimObservation(db);
+    const late = observationReport(db, pending, { priorState: initial.state, reason: 'source_missing' });
+    assert.deepEqual(await uncertainty(db), { [slot]: '99' });
+    await db.sql(`update public.games set game_date=clock_timestamp() where external_game_id='5005';`);
+    assert.equal((await adminMenu(db)).manualOpen, false);
+    assert.deepEqual(await uncertainty(db), { [slot]: '99' });
+    assert.equal(JSON.parse(await db.sql(late)).status, 'stored');
+    assert.deepEqual(await uncertainty(db), { [slot]: '99' });
+    assert.equal((await observationLog(db)).entries[0].currentSignal, false);
+    assert.deepEqual(await flags(db), [false, false, true]);
+  });
+});
+
+test('a late report about a former candidate cannot reopen a different resolved recommendation', catalogue, async () => {
+  await withCatalogueFixture(async db => {
+    await migrate(db);
+    await enableManual(db);
+    const original = await observe(db, { candidate: true, reason: 'source_missing', injuryStatus: null });
+    const latest = await observe(db, {
+      candidate: { name: 'Another QB', id: '102' }, priorState: original.state, reason: 'source_missing',
+    });
+    await apply(db, await readCard(db, latest.entry), 'current');
+    assert.deepEqual(await uncertainty(db), {});
+    const late = observationReport(db, await claimObservation(db), {
+      candidate: true, priorState: latest.state, reason: 'source_missing',
+    });
+    await db.sql("update public.games set game_date=clock_timestamp() where external_game_id='5005';");
+    assert.equal(JSON.parse(await db.sql(late)).status, 'stored');
+    assert.deepEqual(await uncertainty(db), {});
+  });
+});
+
+test('the Q uses freshness at kickoff even hours later and never revives an expired signal', catalogue, async () => {
+  await withCatalogueFixture(async db => {
+    await migrate(db);
+    await observe(db);
+    const slot = await qbId(db, '99');
+    await db.sql(`update public.qb_selection_weeks set started_at=now()-interval '12 hours';
+      update public.games set game_date=now()-interval '6 hours', home_score=7, away_score=0;
+      update qb_observation.runs set opened_at=(select started_at from public.qb_selection_weeks),
+        dispatched_at=now()-interval '7 hours', observed_at=now()-interval '7 hours',
+        harvested_at=now()-interval '7 hours';`);
+    assert.deepEqual(await uncertainty(db), { [slot]: '99' });
+    assert.equal((await observationLog(db)).entries[0].currentSignal, false);
+    await db.sql(`update qb_observation.runs set observed_at=now()-interval '10 hours';`);
+    assert.deepEqual(await uncertainty(db), {});
+  });
+});
+
+test('a complete clean report clears the Q and a late report cannot revive it', catalogue, async () => {
+  await withCatalogueFixture(async db => {
+    await migrate(db);
+    const initial = await observe(db, { injuryStatus: 'Questionable', reason: 'source_missing' });
+    assert.deepEqual(await uncertainty(db), { [await qbId(db, '99')]: '99' });
+    const clean = await claimObservation(db);
+    const observedAt = new Date().toISOString();
+    const body = { mode: 'observation', season: 2026, week: 5, runId: clean.runId, revision: clean.revision,
+      firstKickoffAt: clean.firstKickoffAt, status: 'completed', observedAt, errors: [], decisions: [],
+      sourceState: { ...initial.state, observedAt, signals: [{ team: 'WAS', key: 'retain:unchanged' }] } };
+    assert.equal(JSON.parse(await db.sql(exchangeSql(signedExchange(db.secret, 'report', JSON.stringify(body))))).status, 'stored');
+    assert.deepEqual(await uncertainty(db), {});
+    const late = observationReport(db, await claimObservation(db), { reason: 'source_missing', priorState: initial.state });
+    await db.sql("update public.games set game_date=clock_timestamp() where external_game_id='5005';");
+    assert.equal(JSON.parse(await db.sql(late)).status, 'stored');
+    assert.deepEqual(await uncertainty(db), {});
+  });
+});
+
 test('a maintained QB and its review remain settled over consecutive equivalent reports', catalogue, async () => {
   await withCatalogueFixture(async db => {
     await migrate(db);
@@ -205,6 +306,7 @@ test('a maintained QB and its review remain settled over consecutive equivalent 
     const outcome = JSON.parse(await apply(db, card, 'current'));
     assert.equal(outcome.outcome, 'maintained');
     assert.equal(outcome.espnAthleteId, '99');
+    assert.deepEqual(await uncertainty(db), {});
     assert.deepEqual(await db.criticalState(), before);
     assert.deepEqual((await adminMenu(db)).reviewed, [{ entryId: card.entryId, runId: card.runId, outcome: 'maintained' }]);
     assert.equal((await ledger(db))[0].actor_id, admin);
@@ -214,6 +316,7 @@ test('a maintained QB and its review remain settled over consecutive equivalent 
     assert.equal(next.entry.entryId, card.entryId);
     assert.notEqual(next.entry.runId, card.runId);
     const later = await observe(db, { priorState: next.state, reason, expectCurrent: false });
+    assert.deepEqual(await uncertainty(db), {});
     assert.deepEqual((await adminMenu(db)).reviewed, [
       { entryId: later.entry.entryId, runId: later.entry.runId, outcome: 'maintained' },
     ]);
@@ -254,6 +357,8 @@ test('material candidate evidence reopens a review and the next week starts fres
         values('5006',2026,6,'Washington Commanders','Buffalo Bills',now()+interval '2 days',true);`);
     const next = await observe(db, { candidate: true, title: projected, priorState: returnedCandidate.state });
     assert.equal(next.entry.week, 6);
+    assert.deepEqual(await uncertainty(db, 5), {});
+    assert.deepEqual(await uncertainty(db, 6), { [await qbId(db, '99')]: '99' });
     assert.deepEqual((await adminMenu(db)).reviewed, []);
   });
 });
@@ -265,6 +370,7 @@ test('the outgoing run is already settled and later claims use the confirmed cat
     await enableManual(db);
     const outcome = JSON.parse(await apply(db, await readCard(db, initial.entry), 'suggested', { athlete: suggested }));
     assert.equal(outcome.espnAthleteId, suggested.id);
+    assert.deepEqual(await uncertainty(db), {});
     const before = await db.criticalState();
     const next = await observe(db, { priorState: initial.state, reason: 'sleeper_return_review', expectCurrent: false });
     assert.deepEqual(next.baseline.WAS, suggested);
@@ -272,6 +378,7 @@ test('the outgoing run is already settled and later claims use the confirmed cat
       priorState: next.state, reason: 'sleeper_return_review', expectCurrent: false,
     });
     assert.deepEqual(later.baseline.WAS, suggested);
+    assert.deepEqual(await uncertainty(db), {});
     assert.equal((await ledger(db)).length, 1);
     assert.deepEqual(await db.criticalState(), before);
 
@@ -281,6 +388,7 @@ test('the outgoing run is already settled and later claims use the confirmed cat
     const injury = await observe(db);
     assert.deepEqual(injury.baseline.WAS, suggested);
     assert.equal(injury.entry.reason, 'sleeper_unavailable');
+    assert.deepEqual(await uncertainty(db), { [await qbId(db, suggested.id)]: suggested.id });
     assert.deepEqual(await db.criticalState(), before);
   });
 });
@@ -336,8 +444,10 @@ test('a new absence of the same severity reopens a review only after a recorded 
     const recovery = await observe(db, { reason: 'sleeper_return_review', injuryStatus: null, expectCurrent: false });
     assert.equal(recovery.state.sleeper.players[0].injuryStatus, null);
     assert.deepEqual(recovery.state.absences, initial.state.absences);
+    assert.deepEqual(await uncertainty(db), {});
     await expireSleeperClaim(db);
     const relapse = await observe(db);
+    assert.deepEqual(await uncertainty(db), { [await qbId(db, '99')]: '99' });
     assert.equal(relapse.state.sleeper.players[0].injuryStatus, 'Out');
     assert.ok(Date.parse(relapse.state.absences[0].since) > Date.parse(initial.state.absences[0].since));
     assert.notEqual(relapse.entry.entryId, initial.entry.entryId);
@@ -345,6 +455,7 @@ test('a new absence of the same severity reopens a review only after a recorded 
     assert.equal(repeatedRelapse.entry.entryId, relapse.entry.entryId);
     assert.ok(!(await adminMenu(db)).reviewed.some(({ runId }) => runId === repeatedRelapse.entry.runId));
     await apply(db, await readCard(db, repeatedRelapse.entry), 'current');
+    assert.deepEqual(await uncertainty(db), {});
     await observe(db, { priorState: repeatedRelapse.state, expectCurrent: false });
     assert.equal((await ledger(db)).length, 2);
     assert.deepEqual(await db.criticalState(), before);
@@ -444,6 +555,7 @@ test('a verified suggested replacement updates only the same slot identity and p
     await assert.rejects(apply(db, card, 'suggested', { athlete: { name: 'Unrelated', id: '123' } }), staleRpc);
     const result = JSON.parse(await apply(db, card, 'suggested', { athlete: suggested }));
     assert.equal(result.qbId, slot);
+    assert.deepEqual(await uncertainty(db), {});
     assert.equal(result.espnAthleteId, suggested.id);
     assert.equal(result.outcome, 'confirmed');
     const after = await db.criticalState();
