@@ -1356,9 +1356,10 @@ function QbWeekSection({
         <div
           style={{
             display: "grid",
+            // Keep two mobile columns unless the QB name and Q would be squeezed.
             gridTemplateColumns:
               isMobile
-                ? "repeat(2, minmax(0, 1fr))"
+                ? "repeat(auto-fill, minmax(clamp(50% - 4px, 150px, 100%), 1fr))"
                 : isDesktop
                 ? "repeat(4, minmax(0, 1fr))"
                 : "repeat(3, minmax(0, 1fr))",

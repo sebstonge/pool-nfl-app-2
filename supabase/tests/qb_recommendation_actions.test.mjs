@@ -356,6 +356,20 @@ test('six hours between collections keep the submitted Q but never extend Admin 
   });
 });
 
+test('the participant deadline is the exact game kickoff and a QB in the opener loses Q at the weekly lock', catalogue, async () => {
+  await withCatalogueFixture(async db => {
+    await migrate(db);
+    const slot = await qbId(db, '99');
+    await observe(db);
+    const kickoff = Number(await db.scalar(`select floor(extract(epoch from game_date)*1000)
+      from public.games where external_game_id='5005';`));
+    const read = () => db.asRole(member, 'select public.read_regular_qb_uncertainty(2026,5);').then(JSON.parse);
+    assert.deepEqual(await read(), { [slot]: { athlete: '99', kickoff } });
+    await db.sql("update public.games set game_date=clock_timestamp() where external_game_id='5005';");
+    assert.deepEqual(await read(), {}, 'the opener must not keep Q until a score or rating arrives');
+  });
+});
+
 test('a four-hour-old Q freezes on Thursday and expires only at the selected QB game, even outside the pool', catalogue, async () => {
   await withCatalogueFixture(async db => {
     await migrate(db);
@@ -364,6 +378,9 @@ test('a four-hour-old Q freezes on Thursday and expires only at the selected QB 
     const slot = await qbId(db, '99');
     await ageReport(db, 10);
     await db.sql("update public.games set game_date=now()-interval '6 hours', home_score=7, away_score=0 where external_game_id='5004';");
+    const data = JSON.parse(await db.asRole(member, 'select public.read_regular_qb_uncertainty(2026,5);'));
+    assert.equal(data[slot].kickoff, Number(await db.scalar(`select floor(extract(epoch from game_date)*1000)
+      from public.games where external_game_id='5005';`)), 'an open tab must expire Q at the team game, not the league opener');
     assert.deepEqual(await uncertainty(db), { [slot]: '99' });
     assert.equal((await observationLog(db)).entries[0].currentSignal, false);
     assert.equal((await adminMenu(db)).manualOpen, false);
