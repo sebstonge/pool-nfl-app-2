@@ -9,6 +9,7 @@ const supabase=regularClient(rawSupabase);
 import { useEffect, useState } from "react";
 import { supabase as rawSupabase } from "../../lib/supabase";
 import BottomNav from "../components/BottomNav";
+import { QbName, useQbUncertainty } from "../matchs/QbUncertainty";
 import useSeasonalTheme from "../components/seasonal/useSeasonalTheme";
 
 /* =========================================================
@@ -979,6 +980,7 @@ function getDisplayedQbData(
 
   return {
     officialRating,
+    selected: result.selected,
     espnData,
     espnPasser,
     displayedRating,
@@ -1003,6 +1005,7 @@ function getDisplayedQbData(
    ========================================================= */
 function QbPickCard({
   qbPick,
+  uncertainty,
   qbRatings,
   players,
   qbSeasonAverages,
@@ -1019,6 +1022,8 @@ function QbPickCard({
 
   const {
   displayedRating,
+  selected,
+  officialRating,
   actualAthleteId,
   displayedQb,
   replaced,
@@ -1138,8 +1143,7 @@ const qbIsLive =
                 overflowWrap: "anywhere",
               }}
             >
-              {displayedQb?.name ||
-                "QB"}
+              <QbName qb={displayedQb} selected={selected} uncertainty={espnData || officialRating?.passer_rating != null ? undefined : uncertainty} />
             </strong>
           </div>
 
@@ -1236,6 +1240,7 @@ const qbIsLive =
    ========================================================= */
 
 function QbWeekSection({
+  uncertainty,
   qbPicks,
   qbRatings,
   players,
@@ -1351,9 +1356,10 @@ function QbWeekSection({
         <div
           style={{
             display: "grid",
+            // Keep two mobile columns unless the QB name and Q would be squeezed.
             gridTemplateColumns:
               isMobile
-                ? "repeat(2, minmax(0, 1fr))"
+                ? "repeat(auto-fill, minmax(clamp(50% - 4px, 150px, 100%), 1fr))"
                 : isDesktop
                 ? "repeat(4, minmax(0, 1fr))"
                 : "repeat(3, minmax(0, 1fr))",
@@ -1367,6 +1373,7 @@ function QbWeekSection({
             (qbPick) => (
               <QbPickCard
                 key={qbPick.id}
+                uncertainty={uncertainty}
                 qbPick={qbPick}
                 qbRatings={
                   qbRatings
@@ -2457,6 +2464,18 @@ const [
 
   const {theme, pageClassName, gameAccent} = useSeasonalTheme(weekGames, {activeWeek: currentWeek, viewedWeek});
 
+  const [viewerId, setViewerId] = useState(null);
+  useEffect(() => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_, session) => {
+      setViewerId(session?.user?.id ?? null);
+    });
+    return () => subscription.unsubscribe();
+  }, []);
+  // Decorate only the picks returned by the normal, permission-filtered query.
+  const visibleWeek = !loading && viewedWeek === currentWeek && qbPicks.length > 0 &&
+    qbPicks.every(pick => Number(pick.week) === viewedWeek) ? viewedWeek : null;
+  const uncertainty = useQbUncertainty(supabase, viewerId, visibleWeek);
+
     /* =========================================================
      RESPONSIVE
      ========================================================= */
@@ -3383,6 +3402,7 @@ const [
               ================================================= */}
 
           <QbWeekSection
+            uncertainty={uncertainty}
             qbPicks={
               qbPicks
             }
