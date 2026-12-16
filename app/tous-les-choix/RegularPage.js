@@ -9,6 +9,7 @@ const supabase=regularClient(rawSupabase);
 import { useEffect, useState } from "react";
 import { supabase as rawSupabase } from "../../lib/supabase";
 import BottomNav from "../components/BottomNav";
+import { SubmittedQbName, useQbUncertainty } from "../matchs/QbUncertainty";
 import useSeasonalTheme from "../components/seasonal/useSeasonalTheme";
 
 /* =========================================================
@@ -976,9 +977,15 @@ function getDisplayedQbData(
   }
 
   const replaced = result.replaced;
+  // A temporary passer may have a name but no ESPN ID. The photo fallback
+  // must not make that passer inherit the selected starter's warning.
+  const unverifiedPasser = (isEspnLive || (isEspnPost && !hasOfficialRating)) &&
+    espnPasser?.name && !espnPasser.athleteId && actualName !== result.selected?.name;
 
   return {
     officialRating,
+    selected: result.selected,
+    nameQb: { name: actualName, espn_athlete_id: unverifiedPasser ? null : actualAthleteId },
     espnData,
     espnPasser,
     displayedRating,
@@ -1003,6 +1010,7 @@ function getDisplayedQbData(
    ========================================================= */
 function QbPickCard({
   qbPick,
+  uncertainty,
   qbRatings,
   players,
   qbSeasonAverages,
@@ -1019,6 +1027,8 @@ function QbPickCard({
 
   const {
   displayedRating,
+  selected,
+  nameQb,
   actualAthleteId,
   displayedQb,
   replaced,
@@ -1138,8 +1148,7 @@ const qbIsLive =
                 overflowWrap: "anywhere",
               }}
             >
-              {displayedQb?.name ||
-                "QB"}
+              <SubmittedQbName qb={nameQb} selected={selected} uncertainty={uncertainty} />
             </strong>
           </div>
 
@@ -1236,6 +1245,7 @@ const qbIsLive =
    ========================================================= */
 
 function QbWeekSection({
+  uncertainty,
   qbPicks,
   qbRatings,
   players,
@@ -1367,6 +1377,7 @@ function QbWeekSection({
             (qbPick) => (
               <QbPickCard
                 key={qbPick.id}
+                uncertainty={uncertainty}
                 qbPick={qbPick}
                 qbRatings={
                   qbRatings
@@ -1399,6 +1410,7 @@ function QbWeekSection({
    ========================================================= */
 
 function LiveTeamQbs({
+  uncertainty,
   qbPicks,
   players,
   qbRatings,
@@ -1428,6 +1440,8 @@ function LiveTeamQbs({
 
           const {
   displayedRating,
+  selected,
+  nameQb,
   displayedQb,
   replaced,
 } =
@@ -1490,8 +1504,7 @@ function LiveTeamQbs({
                     "anywhere",
                 }}
               >
-                {displayedQb?.name ||
-                  "QB"}
+                <SubmittedQbName qb={nameQb} selected={selected} uncertainty={uncertainty} />
               </strong>
 
               {/* JOUEUR DU POOL */}
@@ -1685,6 +1698,7 @@ function PickRow({
    ========================================================= */
 
 function GamePicksCard({
+  uncertainty,
   game,
   gamePicks,
   players,
@@ -1951,6 +1965,7 @@ function GamePicksCard({
           {/* QB LIVE SOUS SON ÉQUIPE */}
 
           <LiveTeamQbs
+            uncertainty={uncertainty}
             qbPicks={
               awayLiveQbs
             }
@@ -2130,6 +2145,7 @@ function GamePicksCard({
           {/* QB LIVE SOUS SON ÉQUIPE */}
 
           <LiveTeamQbs
+            uncertainty={uncertainty}
             qbPicks={
               homeLiveQbs
             }
@@ -2456,6 +2472,18 @@ const [
   ] = useState({});
 
   const {theme, pageClassName, gameAccent} = useSeasonalTheme(weekGames, {activeWeek: currentWeek, viewedWeek});
+
+  const [viewerId, setViewerId] = useState(null);
+  useEffect(() => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_, session) => {
+      setViewerId(session?.user?.id ?? null);
+    });
+    return () => subscription.unsubscribe();
+  }, []);
+  // Decorate only the picks returned by the normal, permission-filtered query.
+  const visibleWeek = !loading && viewedWeek === currentWeek && qbPicks.length > 0 &&
+    qbPicks.every(pick => Number(pick.week) === viewedWeek) ? viewedWeek : null;
+  const uncertainty = useQbUncertainty(supabase, viewerId, visibleWeek);
 
     /* =========================================================
      RESPONSIVE
@@ -3383,6 +3411,7 @@ const [
               ================================================= */}
 
           <QbWeekSection
+            uncertainty={uncertainty}
             qbPicks={
               qbPicks
             }
@@ -3455,6 +3484,7 @@ const [
                   return (
                     <GamePicksCard
                       key={game.id}
+                      uncertainty={uncertainty}
                       game={game}
                       seasonalAccent={gameAccent(game, index)}
                       gamePicks={

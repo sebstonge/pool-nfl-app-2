@@ -43,3 +43,46 @@ test('a submitted snapshot can acquire and lose a Q without transferring it to a
   assert.equal(render(starter, { slot: '99' }, null), 'Current QB');
   assert.equal(render(selected, {}, selected), 'Current QB');
 });
+
+test('the submitted name keeps the warning on the selected athlete during a replacement', () => {
+  const name = (qb, uncertainty) => renderToStaticMarkup(React.createElement(component.SubmittedQbName,
+    { qb, uncertainty, selected: starter }));
+  assert.match(name(starter, { slot: '99' }), /Current QB.*\(Q\)/);
+  const changed = name(replacement, { slot: '99' });
+  assert.match(changed, /^Other QB.*Current QB.*\(Q\)/);
+  assert.equal(changed.match(/\(Q\)/g).length, 1);
+  assert.equal(name(replacement, { slot: '101' }), 'Other QB');
+  assert.equal(name(replacement, {}), 'Other QB');
+});
+
+test('a submitted page refreshes without reopening the menu, survives a read error and isolates weeks', async () => {
+  const hooks = {};
+  let result = null, effect, refresh;
+  const react = { ...React, useState: () => [result, value => { result = value; }],
+    useEffect: fn => { effect = fn; } };
+  const win = { setInterval: (fn, delay) => { assert.equal(delay, 60000); refresh = fn; },
+    clearInterval() {}, addEventListener() {}, removeEventListener() {} };
+  const doc = { hidden: false, addEventListener() {}, removeEventListener() {} };
+  new Function('require','exports','window','document',code)(id => id === 'react' ? react : require(id), hooks, win, doc);
+  let response = { data: {} };
+  const client = { regularSeason: async () => 2026, rpc: async (name, params) => {
+    assert.equal(name, 'read_regular_qb_uncertainty');
+    assert.deepEqual(params, {p_season:2026,p_week:15});
+    return response;
+  } };
+  const read = (week=15) => hooks.useQbUncertainty(client, 'member', week, false);
+  assert.deepEqual(read(), {});
+  const cleanup = effect();
+  await new Promise(resolve=>setImmediate(resolve));
+  response = { data: { slot: '99' } };
+  await refresh();
+  assert.deepEqual(read(), { slot: '99' });
+  assert.deepEqual(read(14), {});
+  response = { error: new Error('offline') };
+  await refresh();
+  assert.deepEqual(read(), { slot: '99' });
+  response = { data: {} };
+  await refresh();
+  assert.deepEqual(read(), {});
+  cleanup();
+});

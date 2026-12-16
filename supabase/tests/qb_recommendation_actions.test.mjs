@@ -23,7 +23,7 @@ const uncertaintyMigration = new URL('../migrations/20261216161141_regular_qb_un
 const uncertainty = async (db, week = 5, actor = member, season = 2026) =>
   JSON.parse(await db.asRole(actor, `select public.read_regular_qb_uncertainty(${season},${week});`));
 
-async function migrate(db, { resolution = true } = {}) {
+async function migrate(db, { resolution = true, participantQ = true } = {}) {
   const migration = new URL('../migrations/20261124102217_qb_manual_recommendation_review.sql', import.meta.url);
   const catalogue = new URL('../migrations/20261204041401_qb_catalogue_team_slots.sql', import.meta.url);
   await db.sql('create table public.qb_history(qb_id uuid not null references public.qbs(id));');
@@ -32,7 +32,7 @@ async function migrate(db, { resolution = true } = {}) {
   await db.sql(await readFile(catalogue, 'utf8'));
   if (resolution) {
     await db.sql(await readFile(resolutionMigration, 'utf8'));
-    await db.sql(await readFile(uncertaintyMigration, 'utf8'));
+    if (participantQ) await db.sql(await readFile(uncertaintyMigration, 'utf8'));
   }
   const after = await db.criticalState();
   assert.deepEqual({ ...after, catalog: after.catalog.map(({ catalogue_team_id, ...row }) => row) }, before);
@@ -200,13 +200,60 @@ test('manual confirmation is service-only, Admin-authorized, opt-in and independ
   });
 });
 
+test('Admin permissions and participant Q migration survive rollback, reinstall and removal with previous decisions', catalogue, async () => {
+  await withCatalogueFixture(async db => {
+    await migrate(db, { participantQ: false });
+    await enableManual(db);
+    const { entry } = await observe(db);
+    await apply(db, await readCard(db, entry), 'current');
+    const before = await db.criticalState();
+    const oldLog = await ledger(db);
+    const protections = () => db.scalar(`select md5(jsonb_agg(jsonb_build_array(
+      p.oid, pg_get_functiondef(p.oid), p.proacl) order by p.oid)::text)
+      from pg_proc p where p.pronamespace in ('qb_observation'::regnamespace,'public'::regnamespace)
+        and p.prokind='f' and p.proname not in ('regular_qb_uncertainty','read_regular_qb_uncertainty');`);
+    const initial = await protections();
+    const sql = await readFile(uncertaintyMigration, 'utf8');
+    const count = () => db.scalar(`select count(*) from pg_proc where oid in (
+      to_regprocedure('public.read_regular_qb_uncertainty(integer,integer)'),
+      to_regprocedure('qb_observation.regular_qb_uncertainty(integer,integer)'));`);
+    await db.sql(sql.replace(/commit;\s*$/i, 'rollback;'));
+    assert.equal(await count(), '0');
+    await db.sql(sql);
+    await db.sql(sql);
+    assert.equal(await count(), '2');
+    assert.equal(await protections(), initial);
+    assert.deepEqual(await uncertainty(db), {});
+    const acl = JSON.parse(await db.scalar(`select jsonb_object_agg(r, jsonb_build_array(
+      has_function_privilege(r,'public.read_regular_qb_uncertainty(integer,integer)','execute'),
+      has_schema_privilege(r,'qb_observation','usage'),
+      has_table_privilege(r,'qb_observation.runs','select'),
+      has_table_privilege(r,'qb_observation.entries','select'),
+      has_table_privilege(r,'qb_observation.regular_qb_manual_decisions','select')))
+      from (values ('anon'), ('authenticated'), ('authenticator'), ('service_role')) roles(r);`));
+    for (const [role, grants] of Object.entries(acl)) {
+      assert.deepEqual(grants, [role === 'authenticated',false,false,false,false], role);
+    }
+    await db.sql(`begin;
+      drop function public.read_regular_qb_uncertainty(integer,integer);
+      drop function qb_observation.regular_qb_uncertainty(integer,integer);
+      commit;`);
+    assert.equal(await count(), '0');
+    assert.equal(await protections(), initial);
+    assert.deepEqual(await ledger(db), oldLog);
+    assert.deepEqual(await db.criticalState(), before);
+    assert.equal((await adminMenu(db)).reviewed[0].outcome,'maintained');
+  });
+});
+
 test('participant Q returns only the starter identity to confirmed members, including on a submitted pick', catalogue, async () => {
   await withCatalogueFixture(async db => {
     await migrate(db);
     const slot = await qbId(db, '99');
-    const before = await reserveAndSeedHistory(db);
     assert.deepEqual(await uncertainty(db), {});
     await observe(db, { candidate: true, injuryStatus: 'Questionable', reason: 'nflverse_projection' });
+    assert.deepEqual(await uncertainty(db), { [slot]: '99' });
+    const before = await reserveAndSeedHistory(db);
     assert.deepEqual(await uncertainty(db), { [slot]: '99' });
     assert.deepEqual(await uncertainty(db, 5, other), { [slot]: '99' });
     assert.deepEqual(await uncertainty(db, 5, secondAdmin), {});
@@ -259,20 +306,82 @@ test('a late report about a former candidate cannot reopen a different resolved 
   });
 });
 
-test('the Q uses freshness at kickoff even hours later and never revives an expired signal', catalogue, async () => {
+// Move the fixture clock, not the database clock or any production guard.
+async function ageReport(db, hours) {
+  await db.sql(`update public.qb_selection_weeks set started_at=now()-interval '16 hours';
+    update qb_observation.runs set opened_at=(select started_at from public.qb_selection_weeks),
+      dispatched_at=now()-interval '${hours} hours', observed_at=now()-interval '${hours} hours',
+      harvested_at=now()-interval '${hours} hours';
+    update qb_observation.entries set first_detected_at=now()-interval '${hours} hours',
+      last_detected_at=now()-interval '${hours} hours';`);
+}
+
+test('six hours between collections keep the submitted Q but never extend Admin authority', catalogue, async () => {
+  await withCatalogueFixture(async db => {
+    await migrate(db);
+    await enableManual(db);
+    const slot = await qbId(db, '99');
+    await reserveAndSeedHistory(db);
+    const { entry, state } = await observe(db);
+    const card = await readCard(db, entry);
+    assert.deepEqual(await uncertainty(db), { [slot]: '99' });
+    const before = await db.criticalState();
+    await ageReport(db, 6);
+    assert.equal((await observationLog(db)).entries[0].currentSignal, false);
+    await assert.rejects(apply(db, card, 'current'), stale);
+    assert.deepEqual(await ledger(db), []);
+    assert.deepEqual(await uncertainty(db), { [slot]: '99' });
+    const next = await observe(db, { priorState: state });
+    assert.deepEqual(await uncertainty(db), { [slot]: '99' });
+    await apply(db, await readCard(db, next.entry), 'current');
+    assert.deepEqual(await uncertainty(db), {});
+    await db.sql("update public.games set game_date=clock_timestamp() where external_game_id='5005';");
+    assert.deepEqual(await uncertainty(db), {});
+    assert.deepEqual(await db.criticalState(), before);
+  });
+});
+
+test('a four-hour-old Q at kickoff survives the game and its final score', catalogue, async () => {
   await withCatalogueFixture(async db => {
     await migrate(db);
     await observe(db);
     const slot = await qbId(db, '99');
-    await db.sql(`update public.qb_selection_weeks set started_at=now()-interval '12 hours';
-      update public.games set game_date=now()-interval '6 hours', home_score=7, away_score=0;
-      update qb_observation.runs set opened_at=(select started_at from public.qb_selection_weeks),
-        dispatched_at=now()-interval '7 hours', observed_at=now()-interval '7 hours',
-        harvested_at=now()-interval '7 hours';`);
+    await ageReport(db, 10);
+    await db.sql("update public.games set game_date=now()-interval '6 hours';");
     assert.deepEqual(await uncertainty(db), { [slot]: '99' });
     assert.equal((await observationLog(db)).entries[0].currentSignal, false);
-    await db.sql(`update qb_observation.runs set observed_at=now()-interval '10 hours';`);
-    assert.deepEqual(await uncertainty(db), {});
+    await db.sql("update public.games set home_score=7, away_score=0;");
+    assert.deepEqual(await uncertainty(db), { [slot]: '99' });
+    await db.sql("update qb_observation.entries set dismissed_at=now();");
+    assert.deepEqual(await uncertainty(db), { [slot]: '99' });
+    assert.deepEqual(await uncertainty(db, 4), {});
+    assert.deepEqual(await uncertainty(db, 6), {});
+  });
+});
+
+test('failure, delay, partial outage and missing team evidence cannot clear a Q', catalogue, async () => {
+  await withCatalogueFixture(async db => {
+    await migrate(db);
+    const initial = await observe(db, { reason: 'source_missing', injuryStatus: 'Questionable' });
+    const mark = { [await qbId(db, '99')]: '99' };
+    for (const [status, key, errors] of [
+      ['failed', null, [{ message: 'timeout' }]],
+      ['completed', 'retain:source_missing', []],
+      ['completed', 'retain:unchanged', [{ message: 'provider unavailable' }]],
+      ['completed', null, []],
+    ]) {
+      const claim = await claimObservation(db);
+      assert.deepEqual(await uncertainty(db), mark, 'in-flight report');
+      const observedAt = new Date().toISOString();
+      const body = { mode: 'observation', season: 2026, week: 5, runId: claim.runId, revision: claim.revision,
+        firstKickoffAt: claim.firstKickoffAt, status, observedAt, errors, decisions: [],
+        sourceState: status === 'failed' ? null : { ...initial.state, observedAt,
+          signals: key ? [{ team: 'WAS', key }] : [] } };
+      assert.equal(JSON.parse(await db.sql(exchangeSql(signedExchange(db.secret, 'report', JSON.stringify(body))))).status, 'stored');
+      assert.deepEqual(await uncertainty(db), mark, key ?? status);
+    }
+    await db.sql("update public.games set game_date=clock_timestamp() where external_game_id='5005';");
+    assert.deepEqual(await uncertainty(db), mark);
   });
 });
 
@@ -285,7 +394,9 @@ test('a complete clean report clears the Q and a late report cannot revive it', 
     const observedAt = new Date().toISOString();
     const body = { mode: 'observation', season: 2026, week: 5, runId: clean.runId, revision: clean.revision,
       firstKickoffAt: clean.firstKickoffAt, status: 'completed', observedAt, errors: [], decisions: [],
-      sourceState: { ...initial.state, observedAt, signals: [{ team: 'WAS', key: 'retain:unchanged' }] } };
+      sourceState: { ...initial.state, observedAt, sleeper: { attemptedAt: observedAt, fetchedAt: observedAt,
+        players: [{ ...clean.baseline.WAS, team: 'WAS', status: 'Active', injuryStatus: null }] },
+        signals: [{ team: 'WAS', key: 'retain:unchanged' }] } };
     assert.equal(JSON.parse(await db.sql(exchangeSql(signedExchange(db.secret, 'report', JSON.stringify(body))))).status, 'stored');
     assert.deepEqual(await uncertainty(db), {});
     const late = observationReport(db, await claimObservation(db), { reason: 'source_missing', priorState: initial.state });

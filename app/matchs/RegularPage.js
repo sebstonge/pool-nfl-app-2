@@ -9,7 +9,7 @@ const supabase=regularClient(rawSupabase);
 import { useEffect, useMemo, useState } from "react";
 import { supabase as rawSupabase } from "../../lib/supabase";
 import PersonalSelectionTime from "./PersonalSelectionTime";
-import { QbName, isUncertain, useQbUncertainty } from "./QbUncertainty";
+import { QbName, SubmittedQbName, isUncertain, useQbUncertainty } from "./QbUncertainty";
 import BottomNav from "../components/BottomNav";
 import useSeasonalTheme from "../components/seasonal/useSeasonalTheme";
 import HistoryBadge from "../components/HistoryBadge";
@@ -3358,7 +3358,7 @@ export default function Matchs() {
                         1.1,
                     }}
                   >
-                    <QbName qb={displayedQb} selected={selectedSnapshot} uncertainty={uncertainty} />
+                    <SubmittedQbName qb={displayedQb} selected={selectedSnapshot} uncertainty={uncertainty} />
                   </h2>
 
                   {/* =============================================

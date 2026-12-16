@@ -39,7 +39,7 @@ export function useQbUncertainty(client, userId, week, menuOpen) {
 }
 
 // The slot UUID survives a replacement. Its athlete ID must match too.
-export function isUncertain(qb, uncertainty, selected = qb) {
+export function isUncertain(qb, uncertainty = empty, selected = qb) {
   const athlete = uncertainty[selected?.id];
   return Boolean(athlete && athlete === String(selected?.espn_athlete_id) &&
     athlete === String(qb?.espn_athlete_id));
@@ -56,5 +56,22 @@ export function QbName({ qb, uncertainty, selected = qb }) {
         (Q)
       </span>
     </span>
+  );
+}
+
+// The live/official passer can replace the selected name on both pages.
+// Keep the warning on the selection, never on the passer who replaced it.
+export function SubmittedQbName({ qb, selected, uncertainty }) {
+  if (!selected || !isUncertain(selected, uncertainty)) return qb?.name || 'QB';
+  if (isUncertain(qb, uncertainty, selected)) {
+    return <QbName qb={qb} selected={selected} uncertainty={uncertainty} />;
+  }
+  return (
+    <>
+      {qb?.name || 'QB'}
+      <span style={{ display: 'block', color: '#94a3b8', fontSize: 'clamp(11px, 0.8em, 14px)', marginTop: 4 }}>
+        Choix · <QbName qb={selected} uncertainty={uncertainty} />
+      </span>
+    </>
   );
 }
