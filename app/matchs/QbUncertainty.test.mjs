@@ -44,23 +44,13 @@ test('a submitted snapshot can acquire and lose a Q without transferring it to a
   assert.equal(render(selected, {}, selected), 'Current QB');
 });
 
-test('the submitted name keeps the warning on the selected athlete during a replacement', () => {
-  const name = (qb, uncertainty) => renderToStaticMarkup(React.createElement(component.SubmittedQbName,
-    { qb, uncertainty, selected: starter }));
-  assert.match(name(starter, { slot: '99' }), /Current QB.*\(Q\)/);
-  const changed = name(replacement, { slot: '99' });
-  assert.match(changed, /^Other QB.*Current QB.*\(Q\)/);
-  assert.equal(changed.match(/\(Q\)/g).length, 1);
-  assert.equal(name(replacement, { slot: '101' }), 'Other QB');
-  assert.equal(name(replacement, {}), 'Other QB');
-});
-
-test('a submitted page refreshes without reopening the menu, survives a read error and isolates weeks', async () => {
+test('a submitted page refreshes without reopening the menu, survives a read error and isolates weeks', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 10000 });
   const hooks = {};
-  let result = null, effect, refresh;
+  let result = null, effect, refresh, expire, delay;
   const react = { ...React, useState: () => [result, value => { result = value; }],
     useEffect: fn => { effect = fn; } };
-  const win = { setInterval: (fn, delay) => { assert.equal(delay, 60000); refresh = fn; },
+  const win = { clearTimeout() {}, setTimeout(fn, ms) { expire = fn; delay = ms; }, setInterval: (fn, delay) => { assert.equal(delay, 60000); refresh = fn; },
     clearInterval() {}, addEventListener() {}, removeEventListener() {} };
   const doc = { hidden: false, addEventListener() {}, removeEventListener() {} };
   new Function('require','exports','window','document',code)(id => id === 'react' ? react : require(id), hooks, win, doc);
@@ -74,13 +64,20 @@ test('a submitted page refreshes without reopening the menu, survives a read err
   assert.deepEqual(read(), {});
   const cleanup = effect();
   await new Promise(resolve=>setImmediate(resolve));
-  response = { data: { slot: '99' } };
+  response = { data: { slot: { athlete:'99', kickoff:12000 } } };
   await refresh();
   assert.deepEqual(read(), { slot: '99' });
   assert.deepEqual(read(14), {});
   response = { error: new Error('offline') };
   await refresh();
   assert.deepEqual(read(), { slot: '99' });
+  assert.equal(delay, 2000);
+  t.mock.timers.tick(2000);
+  expire();
+  assert.deepEqual(read(), {}, 'the kickoff removes Q even if the server cannot be reached');
+  response = {data: {slot:{athlete:'99',kickoff:12000}, later:{athlete:'101',kickoff:30000}}};
+  await refresh();
+  assert.deepEqual(read(), { later:'101' });
   response = { data: {} };
   await refresh();
   assert.deepEqual(read(), {});

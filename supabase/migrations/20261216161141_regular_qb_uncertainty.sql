@@ -40,7 +40,11 @@ begin
           or (s.key='retain:unchanged' and r.errors='[]'::jsonb))
       order by s.team, r.dispatched_at desc, r.run_id
     )
-    select coalesce(jsonb_object_agg(q.id::text, l.athlete_id), '{}'::jsonb)
+    -- The league kickoff freezes evidence. Only this team's kickoff ends its Q.
+    -- Expose the public deadline for expiry in open tabs, with no pick metadata.
+    select coalesce(jsonb_object_agg(q.id::text, jsonb_build_object(
+      'athlete', l.athlete_id, 'kickoff', floor(extract(epoch from g.game_date) * 1000)
+    )), '{}'::jsonb)
     from last_evidence l
     join public.qbs q on q.catalogue_team_id=qb_observation.regular_team_id(l.team)
     join qb_observation.regular_menu_fixtures(p_season,p_week) f on f.team_id=q.catalogue_team_id
@@ -49,7 +53,8 @@ begin
       and e.team=l.team and e.event_id=g.external_game_id
       and e.decision->'previousQB'->>'id'=l.athlete_id
       and e.decision->>'reason'=split_part(l.key,':',2)
-    where l.key <> 'retain:unchanged'
+    where l.key <> 'retain:unchanged' and g.game_date > statement_timestamp()
+      and g.home_score is null and g.away_score is null
       and (e.dismissed_at is null or e.dismissed_at >= v_context.first_kickoff_at)
       and (statement_timestamp() >= v_context.first_kickoff_at
         or (q.active and q.is_active_starter and q.espn_athlete_id=l.athlete_id))

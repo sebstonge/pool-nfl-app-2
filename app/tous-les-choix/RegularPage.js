@@ -9,7 +9,7 @@ const supabase=regularClient(rawSupabase);
 import { useEffect, useState } from "react";
 import { supabase as rawSupabase } from "../../lib/supabase";
 import BottomNav from "../components/BottomNav";
-import { SubmittedQbName, useQbUncertainty } from "../matchs/QbUncertainty";
+import { QbName, useQbUncertainty } from "../matchs/QbUncertainty";
 import useSeasonalTheme from "../components/seasonal/useSeasonalTheme";
 
 /* =========================================================
@@ -977,15 +977,10 @@ function getDisplayedQbData(
   }
 
   const replaced = result.replaced;
-  // A temporary passer may have a name but no ESPN ID. The photo fallback
-  // must not make that passer inherit the selected starter's warning.
-  const unverifiedPasser = (isEspnLive || (isEspnPost && !hasOfficialRating)) &&
-    espnPasser?.name && !espnPasser.athleteId && actualName !== result.selected?.name;
 
   return {
     officialRating,
     selected: result.selected,
-    nameQb: { name: actualName, espn_athlete_id: unverifiedPasser ? null : actualAthleteId },
     espnData,
     espnPasser,
     displayedRating,
@@ -1028,7 +1023,7 @@ function QbPickCard({
   const {
   displayedRating,
   selected,
-  nameQb,
+  officialRating,
   actualAthleteId,
   displayedQb,
   replaced,
@@ -1148,7 +1143,7 @@ const qbIsLive =
                 overflowWrap: "anywhere",
               }}
             >
-              <SubmittedQbName qb={nameQb} selected={selected} uncertainty={uncertainty} />
+              <QbName qb={displayedQb} selected={selected} uncertainty={espnData || officialRating?.passer_rating != null ? undefined : uncertainty} />
             </strong>
           </div>
 
@@ -1410,7 +1405,6 @@ function QbWeekSection({
    ========================================================= */
 
 function LiveTeamQbs({
-  uncertainty,
   qbPicks,
   players,
   qbRatings,
@@ -1440,8 +1434,6 @@ function LiveTeamQbs({
 
           const {
   displayedRating,
-  selected,
-  nameQb,
   displayedQb,
   replaced,
 } =
@@ -1504,7 +1496,8 @@ function LiveTeamQbs({
                     "anywhere",
                 }}
               >
-                <SubmittedQbName qb={nameQb} selected={selected} uncertainty={uncertainty} />
+                {displayedQb?.name ||
+                  "QB"}
               </strong>
 
               {/* JOUEUR DU POOL */}
@@ -1698,7 +1691,6 @@ function PickRow({
    ========================================================= */
 
 function GamePicksCard({
-  uncertainty,
   game,
   gamePicks,
   players,
@@ -1965,7 +1957,6 @@ function GamePicksCard({
           {/* QB LIVE SOUS SON ÉQUIPE */}
 
           <LiveTeamQbs
-            uncertainty={uncertainty}
             qbPicks={
               awayLiveQbs
             }
@@ -2145,7 +2136,6 @@ function GamePicksCard({
           {/* QB LIVE SOUS SON ÉQUIPE */}
 
           <LiveTeamQbs
-            uncertainty={uncertainty}
             qbPicks={
               homeLiveQbs
             }
@@ -3484,7 +3474,6 @@ const [
                   return (
                     <GamePicksCard
                       key={game.id}
-                      uncertainty={uncertainty}
                       game={game}
                       seasonalAccent={gameAccent(game, index)}
                       gamePicks={

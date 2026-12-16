@@ -10,6 +10,25 @@ export function useQbUncertainty(client, userId, week, menuOpen) {
     if (!userId || !week) return;
     let cancelled = false;
     let version = 0;
+    // Expire each warning locally at that game's kickoff, including offline.
+    // This timer never requests data or changes a saved selection.
+    let expiry;
+    function showUpcoming(data) {
+      window.clearTimeout(expiry);
+      const now = Date.now();
+      const upcoming = {};
+      let next = Infinity;
+      for (const [slot, { athlete, kickoff }] of Object.entries(data)) {
+        if (kickoff > now) {
+          upcoming[slot] = athlete;
+          next = Math.min(next, kickoff);
+        }
+      }
+      setResult({ userId, week, data: upcoming });
+      if (Number.isFinite(next)) {
+        expiry = window.setTimeout(() => showUpcoming(data), next - now);
+      }
+    }
     async function refresh() {
       if (document.hidden) return;
       const request = ++version;
@@ -18,7 +37,7 @@ export function useQbUncertainty(client, userId, week, menuOpen) {
           p_season: await client.regularSeason(), p_week: week,
         });
         if (!cancelled && request === version && !error && data) {
-          setResult({ userId, week, data });
+          showUpcoming(data);
         }
       } catch {
         // An unavailable badge must not block a selection or imply a resolution.
@@ -30,6 +49,7 @@ export function useQbUncertainty(client, userId, week, menuOpen) {
     document.addEventListener('visibilitychange', refresh);
     return () => {
       cancelled = true;
+      window.clearTimeout(expiry);
       window.clearInterval(timer);
       window.removeEventListener('focus', refresh);
       document.removeEventListener('visibilitychange', refresh);
@@ -56,22 +76,5 @@ export function QbName({ qb, uncertainty, selected = qb }) {
         (Q)
       </span>
     </span>
-  );
-}
-
-// The live/official passer can replace the selected name on both pages.
-// Keep the warning on the selection, never on the passer who replaced it.
-export function SubmittedQbName({ qb, selected, uncertainty }) {
-  if (!selected || !isUncertain(selected, uncertainty)) return qb?.name || 'QB';
-  if (isUncertain(qb, uncertainty, selected)) {
-    return <QbName qb={qb} selected={selected} uncertainty={uncertainty} />;
-  }
-  return (
-    <>
-      {qb?.name || 'QB'}
-      <span style={{ display: 'block', color: '#94a3b8', fontSize: 'clamp(11px, 0.8em, 14px)', marginTop: 4 }}>
-        Choix · <QbName qb={selected} uncertainty={uncertainty} />
-      </span>
-    </>
   );
 }
