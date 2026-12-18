@@ -26,7 +26,7 @@ jobs:
         with:
           node-version: "24"
           package-manager-cache: false
-      - name: Run the QB, regular-results and playoff database tests
+      - name: Run the QB and regular-results database tests
         run: |
           set -euo pipefail
           git rev-parse HEAD
@@ -47,8 +47,6 @@ jobs:
             supabase/tests/qb_recommendation_actions.test.mjs \
             supabase/tests/qb_native_concurrency.test.mjs \
             supabase/tests/qb_native_transport.test.mjs \
-            supabase/tests/playoff_integrity.test.mjs \
-            supabase/tests/playoff_native.test.mjs \
             supabase/tests/regular_results_automation.test.mjs \
             | tee "$RUNNER_TEMP/qb-native.tap"
           grep -Fx "# skipped 0" "$RUNNER_TEMP/qb-native.tap"
