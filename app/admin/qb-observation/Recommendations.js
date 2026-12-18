@@ -29,6 +29,9 @@ function Source({ source }) {
 }
 
 function menuImpact(recommendation) {
+  if (recommendation.roundId != null) {
+    return 'Le changement concerne les nouveaux choix de la ronde. Les choix soumis restent inchangés.';
+  }
   if (recommendation.reservation === true) {
     return 'L’équipe est réservée ou son état ne peut pas être confirmé. L’affectation ne libère pas l’équipe et les choix soumis sont conservés.';
   }
@@ -84,16 +87,19 @@ export default function Recommendations({ journal, menu, limited, onRequest, onR
       <header className={styles.recommendationsHeader}>
         <div>
           <h2 id="qb-recommendations">Recommandations</h2>
+          {menu?.roundName && <p className={styles.note}>Saison {menu.season} · {menu.roundName}</p>}
           {menu?.week != null && <p className={styles.note}>Saison {menu.season} · Semaine {menu.week}</p>}
         </div>
         {menu && <span className={styles.observation}>{menu.manualOpen ? 'Confirmation Admin' : 'Lecture seule'}</span>}
       </header>
       {!menu ? <p>Contexte du menu indisponible. Actualise la page pour vérifier les recommandations.</p> : <>
         {Number.isFinite(kickoff) && (
-          <p className={styles.note}>{frozen ? 'Menu gelé depuis le' : 'Gel hebdomadaire le'} {torontoDate(menu.firstKickoffAt)}</p>
+          <p className={styles.note}>{menu.roundId != null
+            ? (frozen ? 'Observations figées depuis le' : 'Gel des observations le')
+            : (frozen ? 'Menu gelé depuis le' : 'Gel hebdomadaire le')} {torontoDate(menu.firstKickoffAt)}</p>
         )}
-        {frozen ? <p>Le journal conserve les observations. Les corrections de cette semaine sont fermées.</p>
-          : recommendations.length === 0 && <p>Aucune recommandation actuelle pour cette semaine.</p>}
+        {frozen ? <p>Le journal conserve les observations. Les corrections de cette {menu.roundId != null ? 'ronde' : 'semaine'} sont fermées.</p>
+          : recommendations.length === 0 && <p>Aucune recommandation actuelle pour cette {menu.roundId != null ? 'ronde' : 'semaine'}.</p>}
         {!frozen && recommendations.length > 0 && (
           <div className={styles.recommendationGrid}>
             {recommendations.map(recommendation => (

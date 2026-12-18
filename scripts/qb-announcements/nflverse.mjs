@@ -120,14 +120,20 @@ async function readRelease(tag, file, maxAge, now, fetcher) {
   return (file.endsWith('.gz') ? gunzipSync(data, { maxOutputLength: LIMIT }) : data).toString('utf8');
 }
 
-export async function readNflverseWeek(season, week, teams, fetcher, now) {
+// NFL season, not the calendar year of a January/February kickoff. A postseason
+// round cannot be selected using the numeric regular-season week.
+const stages = ['REG', 'WC', 'DIV', 'CON', 'SB'];
+const postseason = { wild_card: 'WC', divisional: 'DIV', conference: 'CON', super_bowl: 'SB' };
+export async function readNflverseWeek(season, week, teams, fetcher, now, round) {
   const fields = ['season', 'week', 'game_type', 'espn', 'gameday', 'gametime',
     'away_team', 'home_team', 'away_score', 'home_score',
     'away_qb_id', 'home_qb_id', 'away_qb_name', 'home_qb_name'];
   const checkedAt = now();
   const data = await readRelease('schedules', 'games.csv.gz', DAY, checkedAt, fetcher);
-  const regularGames = csv(data, fields).filter(row => row.season === String(season) && row.game_type === 'REG');
-  const fixtures = regularGames.filter(row => row.week === String(week));
+  const stage = round ? postseason[round.key] : 'REG';
+  if (!stages.includes(stage)) throw new Error('Unknown NFL round');
+  const seasonGames = csv(data, fields).filter(row => row.season === String(season));
+  const fixtures = seasonGames.filter(row => row.game_type === stage && (round || row.week === String(week)));
   const ids = new Set(), clubs = new Set();
   const games = fixtures.map(row => {
     const sides = [team(row.away_team), team(row.home_team)];
@@ -150,8 +156,11 @@ export async function readNflverseWeek(season, week, teams, fetcher, now) {
   // A recent completed game can break a roster tie when the upcoming fixture has
   // no alternate QB. Use only the most recent result, even if its starter is blank.
   const lastGames = new Map();
-  for (const row of regularGames) {
-    if (!/^\d+$/.test(row.week) || Number(row.week) >= week ||
+  for (const row of seasonGames) {
+    const index = stages.indexOf(row.game_type);
+    const earlier = round ? index >= 0 && index < stages.indexOf(stage)
+      : row.game_type === 'REG' && /^\d+$/.test(row.week) && Number(row.week) < week;
+    if (!earlier ||
         !/^\d+$/.test(row.away_score) || !/^\d+$/.test(row.home_score)) continue;
     const startedAt = kickoff(row.gameday, row.gametime);
     if (!(startedAt < checkedAt && checkedAt - startedAt <= 14 * DAY)) continue;

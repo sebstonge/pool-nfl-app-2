@@ -46,7 +46,8 @@ export async function POST(request) {
 
     const { data: menu, error: menuError } = await auth.rpc('read_regular_qb_menu_admin', {}, { get: true });
     if (menuError || !Array.isArray(menu?.teams)) throw new Error('Contexte du menu QB indisponible');
-    if (menu.manualOpen !== true) return json({ error: 'Confirmation indisponible pour cette semaine.' }, 423);
+    if (menu.manualOpen !== true) return json({ error: menu.roundId != null
+      ? 'Confirmation indisponible pour cette ronde.' : 'Confirmation indisponible pour cette semaine.' }, 423);
     const slots = menu.teams.filter(slot => qbTeamCode(slot.abbr) === team);
     if (slots.length !== 1 || !UUID.test(slots[0].qbId ?? '')) {
       return json({ error: 'Aucun titulaire unique n’est configuré pour cette équipe.' }, 409);
@@ -77,7 +78,7 @@ export async function POST(request) {
       p_athlete_name: maintaining ? null : selected.name,
     });
     if (error?.code === '40001') return json({ code: 'stale', error: 'La fiche a changé. Actualise-la avant de confirmer.' }, 409);
-    if (error?.code === '42501') return json({ error: 'Confirmation indisponible pour ce compte ou cette semaine.' }, 403);
+    if (error?.code === '42501') return json({ error: 'Confirmation indisponible pour ce compte ou cette période.' }, 403);
     if (error?.code === '23514') {
       const knownReasons = [
         'Cet identifiant ESPN est lié à une autre fiche QB du catalogue.',
