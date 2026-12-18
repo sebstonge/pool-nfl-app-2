@@ -103,3 +103,21 @@ test('provider rate limits preserve the retry hint without starting another sour
     status: 429, headers: { 'Retry-After': '7200' },
   }), now), { status: 429, retryAfter: '7200', url: 'https://api.github.com/' });
 });
+
+test('playoffs follow the NFL season and game type across New Year, independent of week numbering', async () => {
+  const rows = schedules + `2026,19,WC,1001,2027-01-16,16:30,JAX,BAL,0,7,,00-0040981,,Joe Fagnano
+2026,20,DIV,1002,2027-01-23,16:30,ARI,BAL,,,,,,
+2026,21,CON,1003,2027-01-31,15:00,ARI,JAX,,,,,,
+2026,22,SB,1004,2027-02-14,18:30,ARI,SEA,,,,,,
+2027,20,DIV,9999,2028-01-23,16:30,ARI,JAX,,,,,,
+`;
+  const zipped = gzipSync(rows);
+  const current = () => Date.parse('2027-01-19T19:00:00Z');
+  const fetcher = async url => url === SCHEDULE_URL
+    ? new Response(zipped) : metadata(SCHEDULE_URL, zipped, '2027-01-19T18:00:00Z');
+  for (const [i,key] of ['wild_card','divisional','conference','super_bowl'].entries()) {
+    const result = await readNflverseWeek(2026, undefined, teams, fetcher, current, { key });
+    assert.deepEqual(result.games.map(g => g.id), [String(1001+i)]);
+    if (key === 'divisional') assert.equal(result.recentStarters.BAL.name, 'Joe Fagnano');
+  }
+});

@@ -1,7 +1,7 @@
 import { requireActiveSeason } from '../../../../lib/lifecycle/context.mjs';
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import { syncPlayoffSeedsFromEspn, finalizePlayoffSeeds, readPlayoffSeeds } from '../../../../lib/playoffs/seedOperations.mjs';
+import { readPlayoffSeeds } from '../../../../lib/playoffs/seedOperations.mjs';
 
 // Same authorization convention as /api/admin/reset-password. No privileged
 // client or secret is imported by the public playoff components.
@@ -15,16 +15,15 @@ export async function POST(request) {
     const { data: { user }, error } = await auth.auth.getUser(token);
     if (error || !user) return NextResponse.json({ error: 'Session invalide' }, { status: 401 });
     const admin = createClient(url, process.env.SUPABASE_SERVICE_ROLE_KEY, options);
-    const { data: profile, error: profileError } = await admin.from('users').select('is_admin').eq('id', user.id).maybeSingle();
+    const { data: profile, error: profileError } = await admin.from('users').select('is_admin,must_change_password').eq('id', user.id).maybeSingle();
     if (profileError) throw profileError;
-    if (profile?.is_admin !== true) return NextResponse.json({ error: 'Accès administrateur requis' }, { status: 403 });
-    const { action, season, expectedCapturedAt, regularSeasonComplete } = await request.json();
-    if (!Number.isInteger(season) || season < 2000 || season > 9999 || !['read', 'sync', 'finalize'].includes(action)) {
+    if (profile?.is_admin !== true || profile.must_change_password === true) return NextResponse.json({ error: 'Accès administrateur requis' }, { status: 403 });
+    // Only the verified lifecycle transition may replace or freeze seeds.
+    const { action, season } = await request.json();
+    if (!Number.isInteger(season) || season < 2000 || season > 9999 || action !== 'read') {
       return NextResponse.json({ error: 'Action ou saison invalide' }, { status: 400 });
     }
     await requireActiveSeason(admin, season);
-    if (action === 'sync') await syncPlayoffSeedsFromEspn(admin, season);
-    if (action === 'finalize') await finalizePlayoffSeeds(admin, season, expectedCapturedAt, regularSeasonComplete);
     return NextResponse.json({ rows: await readPlayoffSeeds(admin, season) });
   } catch (error) {
     console.error('[Playoff seeds admin]', error.message);

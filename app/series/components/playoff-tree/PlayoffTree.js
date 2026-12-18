@@ -26,7 +26,7 @@ function PersonalPickSummary({ game }) {
     <span className={styles.label}>Mon choix</span>
     <strong>{game.pick
       ? `${game.pick.picked_team} par ${game.pick.predicted_spread ?? '—'}`
-      : 'Aucun choix enregistré'}</strong>
+      : game.missed ? 'Match manqué · 0 point' : 'Aucun choix enregistré'}</strong>
   </div>;
 }
 

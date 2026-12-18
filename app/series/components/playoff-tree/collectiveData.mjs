@@ -1,3 +1,4 @@
+import { selectedQuarterback } from '../../../../lib/playoffs/submissions.mjs';
 import { validatePlayoffSeason, assertPlayoffRounds } from '../../../../lib/playoffs/context.mjs';
 import { seedSnapshot } from '../../../../lib/playoffs/seeds.mjs';
 import { ROUNDS } from './treeData.mjs';
@@ -67,7 +68,7 @@ export async function loadCollectiveData(client, season, { includeGameStatus = f
     read(client.from('users').select('id, display_name, real_name'), 'users'),
     roundIds.length ? read(client.from('playoff_games').select(includeGameStatus ? '*' : 'id, round_id, external_game_id, game_date, away_team, home_team, away_score, home_score').in('round_id', roundIds).order('game_date'), 'playoff_games') : [],
     roundIds.length ? read(client.from('playoff_team_paths').select('id, user_id, round_id, team, multiplier, continues_previous_path').in('round_id', roundIds), 'playoff_team_paths') : [],
-    roundIds.length ? read(client.from('playoff_qb_picks').select('id, user_id, round_id, qb_id, qbs(id, name, team, espn_athlete_id)').in('round_id', roundIds), 'playoff_qb_picks') : [],
+    roundIds.length ? read(client.from('playoff_qb_picks').select('id, user_id, round_id, qb_id, selected_team, selected_qb_name, selected_espn_athlete_id, missed_game_ids, qbs(id, name, team, espn_athlete_id)').in('round_id', roundIds), 'playoff_qb_picks') : [],
   ]);
   const picks = games.length ? await read(client.from('playoff_picks')
     .select('id, user_id, game_id, picked_team, predicted_spread, created_at').in('game_id', games.map(game => game.id)).order('created_at', { ascending: true }), 'playoff_picks') : [];
@@ -80,7 +81,7 @@ export async function loadCollectiveData(client, season, { includeGameStatus = f
     if (seedError) console.warn('[Collective playoffs] Migration playoff_seeds non installée');
     else snapshot = seedSnapshot(seedRows || [], season);
   }
-  return { season, rounds, games, teams, players, paths, qbPicks, picks, userId: auth.session.user?.id, seedSnapshot: snapshot };
+  return { season, rounds, games, teams, players, paths, qbPicks:qbPicks.map(pick => ({...pick, qbs:selectedQuarterback(pick)})), picks, userId: auth.session.user?.id, seedSnapshot: snapshot };
 }
 
 export function espnSummaryUrl(game) {
@@ -108,4 +109,24 @@ export async function fetchLiveGame(game, fetcher, signal) {
 
 export function submissionOrder(rows) {
   return [...rows].sort((a, b) => (Date.parse(a.created_at) || Infinity) - (Date.parse(b.created_at) || Infinity));
+}
+
+// Attach only published evidence to the visible picks. A provider's live
+// score, a prediction and a missed game are not validated pick results.
+export function creditedQuarterback(pick, results, averages) {
+  const selected = selectedQuarterback(pick);
+  const result = results.find(row => row.user_id === pick.user_id &&
+    row.round_id === pick.round_id && row.selected_qb_id === pick.qb_id)?.qb_result;
+  const actual = result?.actual_espn_athlete_id;
+  const replaced = !!(actual && selected?.espn_athlete_id && String(actual) !== String(selected.espn_athlete_id));
+  const qb = replaced
+    ? {name:result.actual_qb_name, espn_athlete_id:String(actual), team:selected.team}
+    : selected;
+  return {qb, selected, replaced, rating:result?.passer_rating, average:averages[qb?.espn_athlete_id]};
+}
+
+export function publishedChoice(pick, game, results) {
+  const score = results.find(row => row.round_id === game.round_id && row.user_id === pick.user_id);
+  const detail = score?.pick_results?.find(d => d.game_id === pick.game_id && d.pick_id === pick.id);
+  return {...pick, points:detail?.points, adjusted:detail?.adjusted_points};
 }

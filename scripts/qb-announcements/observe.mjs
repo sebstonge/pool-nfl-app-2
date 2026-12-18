@@ -40,6 +40,15 @@ export async function readObservationBody(request, maxBytes = MAX_BODY) {
   }
 }
 
+function validWindow({ round, week, eventIds }) {
+  if (round === undefined) return Number.isInteger(week) && week >= 1 && week <= 18;
+  const count = { wild_card: 6, divisional: 4, conference: 2, super_bowl: 1 };
+  return week === undefined && isObject(round) && Number.isSafeInteger(round.id) && round.id > 0 &&
+    Object.hasOwn(count, round.key) && Array.isArray(eventIds) && eventIds.length === count[round.key] &&
+    isObject(round.teams) && eventIds.every(id => Array.isArray(round.teams[id]) &&
+      round.teams[id].length === 2 && round.teams[id].every(abbr => Object.hasOwn(TEAM_SOURCES, abbr)));
+}
+
 function validRequest(value, now) {
   if (!isObject(value)) return false;
   const { runId, season, week, revision, dispatchedAt, openedAt, firstKickoffAt, eventIds, baseline,
@@ -47,7 +56,7 @@ function validRequest(value, now) {
   const dispatched = instant(dispatchedAt), opening = instant(openedAt), kickoff = instant(firstKickoffAt);
   return typeof runId === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(runId) &&
     Number.isInteger(season) && season >= 2000 && season <= 2100 &&
-    Number.isInteger(week) && week >= 1 && week <= 18 &&
+    validWindow(value) &&
     Number.isSafeInteger(revision) && revision >= 0 &&
     dispatched <= now + 30_000 && dispatched >= now - 120_000 && opening < kickoff &&
     Array.isArray(eventIds) && eventIds.length > 0 && eventIds.length <= 32 &&
@@ -91,13 +100,15 @@ export function createObservationHandler({
     const started = now();
     if (!validRequest(payload, started)) return response({ error: 'invalid_request' }, 400);
     const { runId, season, week, revision, baseline, retryAfterByOrigin = {} } = payload;
+    const round = payload.round;
+    const scope = round ? { roundId: round.id, roundKey: round.key } : { week };
     const opening = instant(payload.openedAt);
     let cutoff = instant(payload.firstKickoffAt);
     const httpRequests = { sources: 0 };
     const finish = (status, reason, result = {}) => {
       const observedAt = new Date(now()).toISOString();
       let report = JSON.stringify({
-        mode: 'observation', runId, season, week, revision, status, reason,
+        mode: 'observation', runId, season, ...scope, revision, status, reason,
         firstKickoffAt: new Date(cutoff).toISOString(), observedAt,
         decisions: [], errors: [], ...result, httpRequests,
         ...(result.sourceState ? { sourceState: { ...result.sourceState, observedAt } } : {}),
@@ -106,7 +117,7 @@ export function createObservationHandler({
       if (Buffer.byteLength(JSON.stringify(envelope)) > MAX_BODY) {
         // Match the database/pg_net envelope limit. Never persist a partial
         // source snapshot or truncate an identity/absence to fit the transport.
-        report = JSON.stringify({ mode: 'observation', runId, season, week, revision,
+        report = JSON.stringify({ mode: 'observation', runId, season, ...scope, revision,
           status: 'failed', reason: 'response_too_large', firstKickoffAt: new Date(cutoff).toISOString(),
           observedAt, decisions: [], errors: [], httpRequests });
         envelope = { report, signature: signObservation(report, secret) };
@@ -136,14 +147,15 @@ export function createObservationHandler({
       });
     };
     try {
-      const schedule = await readSchedule(season, week, TEAM_SOURCES, guardedFetch, now);
+      const schedule = await readSchedule(season, week, TEAM_SOURCES, guardedFetch, now, round);
       const sourceKickoff = instant(schedule.firstKickoffAt);
       if (!Number.isFinite(sourceKickoff)) return finish('failed', 'calendar_invalid');
       cutoff = Math.min(cutoff, sourceKickoff);
       if (now() >= cutoff || schedule.games.some(game => game.phase !== 'pre')) {
         return finish('skipped', 'first_kickoff_reached');
       }
-      if (!sameIds(schedule.games.map(game => game.id), payload.eventIds)) {
+      if (!sameIds(schedule.games.map(game => game.id), payload.eventIds) ||
+          (round && schedule.games.some(game => !sameIds(game.teams, round.teams[game.id])))) {
         return finish('failed', 'calendar_mismatch');
       }
       const result = await collect({

@@ -141,3 +141,6 @@ test('an in-flight flag flip cannot commit after kickoff and change a frozen men
     assert.deepEqual(await menu(db), before);
   });
 });
+
+// Include the postseason races in the existing isolated PostgreSQL job.
+import "./playoff_native.mjs";

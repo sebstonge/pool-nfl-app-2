@@ -265,3 +265,21 @@ test('standalone worker package has no database client, environment files or app
     await rm(temporary, { recursive: true, force: true });
   }
 });
+
+test('playoff window is signed with a real round and IDs, never a week alias', async () => {
+  const round = { id: 55, key: 'conference', teams: { [first.id]: first.teams, [game.id]: game.teams } };
+  const payload = { ...context, week: undefined, round };
+  const handler = make({
+    readSchedule: async () => schedule,
+    collect: async () => ({ decisions: [], errors: [] }),
+  });
+  const result = await report(await handler(request(payload)));
+  assert.equal(result.status, 'completed');
+  assert.equal(result.roundId, round.id);
+  assert.equal(result.roundKey, round.key);
+  assert.equal(Object.hasOwn(result, 'week'), false);
+  assert.equal((await handler(request({ ...context, round }))).status, 400);
+  assert.equal((await handler(request({ ...payload, round: { ...round, key: 'divisional' } }))).status, 400);
+  const wrong = { ...round, teams: { ...round.teams, [first.id]: ['SEA', 'WAS'] } };
+  assert.equal((await report(await handler(request({ ...payload, round: wrong })))).reason, 'calendar_mismatch');
+});

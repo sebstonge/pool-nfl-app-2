@@ -1,0 +1,17 @@
+.status {
+  display: grid;
+  gap: 5px;
+  margin-bottom: 16px;
+  padding: 14px 18px;
+  border: 1px solid rgba(148, 163, 184, .18);
+  border-radius: 18px;
+  background: #081028;
+  color: #cbd5e1;
+  font-size: 14px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.title { color: #86efac; font-size: 16px; }
+.status p, .missed { margin: 4px 0 0; border-top: 1px solid rgba(148,163,184,.15); padding-top: 8px; }
+.missed strong, .status p { color: #fcd34d; }
+.missed div { font-size: 13px; margin-top: 2px; }

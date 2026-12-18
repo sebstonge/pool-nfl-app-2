@@ -9,7 +9,7 @@ export async function POST(request){
   const auth=createClient(process.env.NEXT_PUBLIC_SUPABASE_URL,process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,options);
   const {data:{user},error}=await auth.auth.getUser(token);if(error||!user)return Response.json({error:'Session invalide.'},{status:401});
   const admin=createClient(process.env.NEXT_PUBLIC_SUPABASE_URL,process.env.SUPABASE_SERVICE_ROLE_KEY,options);
-  const profile=await admin.from('users').select('is_admin').eq('id',user.id).single();if(profile.error||profile.data?.is_admin!==true)return Response.json({error:'Administrateur requis.'},{status:403});
+  const profile=await admin.from('users').select('is_admin,must_change_password').eq('id',user.id).single();if(profile.error||profile.data?.is_admin!==true||profile.data.must_change_password===true)return Response.json({error:'Administrateur requis.'},{status:403});
   const c=await loadLifecycle(admin),body=await request.json();
   if(body.action==='read'){
    const [seasons,members,users,games]=await Promise.all([admin.from('seasons').select('*').in('season',[c.current_season,c.current_season+1]),admin.from('season_participants').select('*').in('season',[c.current_season,c.current_season+1]),admin.from('users').select('id,display_name,real_name').order('real_name'),admin.from('games').select('week,game_date,home_score,away_score,is_pool_eligible').eq('season',c.current_season+1)]);
