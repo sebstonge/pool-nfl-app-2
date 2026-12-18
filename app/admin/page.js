@@ -478,6 +478,7 @@ async function resetUserPassword() {
             Connecte-toi pour accéder à
             l&apos;administration.
           </p>
+          <a href="/?connexion=admin" className="button-secondary">Connexion</a>
         </section>
       </main>
     );

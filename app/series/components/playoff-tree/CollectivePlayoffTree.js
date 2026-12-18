@@ -4,7 +4,10 @@ import { getPlayoffContext } from '../../../../lib/playoffs/context.mjs';
 import { useEffect, useId, useRef, useState } from 'react';
 import { supabase } from '../../../../lib/supabase';
 import PlayoffTree from './PlayoffTree';
-import { collectiveRounds, consensus, fetchLiveGame, initialRound, loadCollectiveData, playerName, teamPathGroups, espnSummaryUrl, submissionOrder } from './collectiveData.mjs';
+import { QbName, useQbUncertainty } from '../../../matchs/QbUncertainty';
+import { loadProcessedResults, publishedPlayoffResults } from '../public-pages/processedResults.mjs';
+import { playoffQbAverages } from '../../matchs/matchData.mjs';
+import { collectiveRounds, creditedQuarterback, publishedChoice, consensus, fetchLiveGame, initialRound, loadCollectiveData, playerName, teamPathGroups, espnSummaryUrl, submissionOrder } from './collectiveData.mjs';
 import { projectProgression } from './collectiveProgression.mjs';
 import styles from './CollectivePlayoffTree.module.css';
 
@@ -52,8 +55,11 @@ function DetailDialog({ detail, players, teams, onClose }) {
           <PlayerIdentity player={byUser[row.user_id]} />
           <div className={styles.pickChoice}><Photo name={row.picked_team} src={logo(row.picked_team, teams)} />
             <strong>{row.picked_team} par {row.predicted_spread ?? '—'}</strong>
-            {/* No validated playoff pick points are supplied by the loader. */}
-            <span className={styles.pointsBadge} title="Points non validés" aria-label="Points du match non validés">⚪</span>
+            {Number.isFinite(row.points) ? (
+              <span className={styles.pointsBadge}>
+                {row.points === 2 ? '🟢' : row.points === 1 ? '🟡' : '🔴'} {row.adjusted ?? row.points} pt{(row.adjusted ?? row.points)>1 ? 's' : ''}
+              </span>
+            ) : <span className={styles.pointsBadge} title="Points en attente" aria-label="Points en attente">⚪</span>}
           </div>
         </div>)}
       </div> : detail.groups.map(group => <section key={group.team}>
@@ -77,8 +83,8 @@ function Score({ game, live }) {
     {!official && live?.detail ? ` · ${live.detail}` : ''}</p>;
 }
 
-// Data is supplied separately so the visual collective view can be verified without
-// accessing production. All submitted selections are displayed, with no reveal gate.
+// RLS determines the visible rows. Until the viewer has submitted, an
+// empty result need not mean that nobody else has made a prediction.
 export function CollectiveView({ data, liveGames = {}, liveError = false, seedSnapshot }) {
   const [detail, setDetail] = useState(null);
   const activeKey = initialRound(data.rounds, data.games);
@@ -92,6 +98,13 @@ export function CollectiveView({ data, liveGames = {}, liveError = false, seedSn
   const paths = teamPathGroups(data.paths, current.id);
   const qbs = qbRound.id ? data.qbPicks.filter(pick => pick.round_id === qbRound.id) : [];
   const players = Object.fromEntries(data.players.map(player => [player.id, player]));
+  const uncertainty = useQbUncertainty(supabase, data.userId, qbRound.id, false, true);
+  const results = publishedPlayoffResults(data).results;
+  const averages = playoffQbAverages(data);
+  const pendingPrivacy = ['open','locked'].includes(data.rounds.find(r => r.id === current.id)?.status)
+    && !data.qbPicks.some(pick => pick.round_id === current.id)
+    && current.games.some(game => !['in','post'].includes(game.game_status) && Date.parse(game.game_date) > Date.now());
+  const privateQbs = pendingPrivacy && qbRound.id === current.id;
   return <main className={styles.page}>
     <header className={styles.header}>
       <h1>Tous les choix 👀</h1><p>Séries NFL{data.season != null ? ` · ${data.season}` : ''}</p>
@@ -105,19 +118,23 @@ export function CollectiveView({ data, liveGames = {}, liveError = false, seedSn
     {!data.rounds.length && <p className={styles.muted}>Aucune ronde de séries disponible pour le moment.</p>}
     <section className={styles.section} aria-labelledby="collective-qbs">
       <div className={styles.qbSectionHeader}><h2 id="collective-qbs">🏈 QB de la ronde</h2>
-        <p>{qbs.length} sélection{qbs.length !== 1 ? 's' : ''} soumise{qbs.length !== 1 ? 's' : ''}</p></div>
+        {!privateQbs && <p>{qbs.length} sélection{qbs.length !== 1 ? 's' : ''} soumise{qbs.length !== 1 ? 's' : ''}</p>}</div>
 
-      {!qbs.length ? <p className={styles.muted}>Aucun QB soumis pour cette ronde.</p> : <div className={styles.grid}>
+      {privateQbs ? <p className={styles.muted}>Les QB et les choix à venir seront visibles après ta soumission ou au début du dernier match.</p> : !qbs.length ? <p className={styles.muted}>Aucun QB soumis pour cette ronde.</p> : <div className={styles.grid}>
         {qbs.map(pick => {
-          const qb = pick.qbs;
+          const {qb, selected, replaced, rating, average} = creditedQuarterback(pick, results, averages);
           return <article className={styles.qbCard} key={pick.id}>
             <PlayerIdentity player={players[pick.user_id]} />
             <div className={styles.qbBody}>
               <Photo qb name={qb?.name} src={qb?.espn_athlete_id ? `https://a.espncdn.com/i/headshots/nfl/players/full/${qb.espn_athlete_id}.png` : null} />
               <div className={styles.qbInfo}>
-                <div className={styles.qbName}><Photo name={qb?.team} src={logo(qb?.team, data.teams)} /><strong>{qb?.name || 'QB indisponible'}</strong></div>
-                <div className={styles.qbStats} title="Statistiques QB non disponibles pour cette ronde">
-                  <div>Rating <strong>—</strong></div><div>Moyenne <strong>—</strong></div>
+                <div className={styles.qbName}><Photo name={qb?.team} src={logo(qb?.team, data.teams)} /><strong>{qb?.name
+                  ? <QbName qb={qb} selected={selected} uncertainty={uncertainty}/>
+                  : 'QB indisponible'}</strong></div>
+                {replaced && <div className={styles.replaced}>🔄 Remplace {selected.name}</div>}
+                <div className={styles.qbStats}>
+                  <div>Rating <strong>{rating?.toFixed(1) ?? '—'}</strong></div>
+                  <div>Moyenne <strong>{average?.toFixed(1) ?? '—'}</strong></div>
                 </div>
               </div>
             </div>
@@ -130,6 +147,9 @@ export function CollectiveView({ data, liveGames = {}, liveError = false, seedSn
       renderGameSummary={game => {
         if (game.provisional) return <p className={styles.roundNote}>Qualification provisoire · {game.conference || 'Super Bowl'}<br />{game.away_team && game.home_team ? 'Affrontement projeté' : 'Adversaire à déterminer'}</p>;
         const summary = consensus(game, data.picks);
+        const hidden = pendingPrivacy && game.round_id === current.id && !summary.total &&
+          !liveGames[game.id] && !['in','post'].includes(game.game_status) && Date.parse(game.game_date)>Date.now();
+        if (hidden) return <p className={styles.muted}>Choix masqués jusqu’à ta soumission ou au coup d’envoi.</p>;
         return <div className={styles.consensus}>
           <Score game={game} live={liveGames[game.id]} />
           {summary.total ? <>
@@ -137,7 +157,7 @@ export function CollectiveView({ data, liveGames = {}, liveError = false, seedSn
             <div className={styles.countRow}><span>{game.home_team}</span><strong>{summary.home.length}</strong></div>
           </> : <p className={styles.muted}>Aucun choix soumis.</p>}
           <button type="button" className={`${styles.button} ${styles.detailButton}`} aria-label={`Voir les choix : ${game.away_team} @ ${game.home_team}`}
-            onClick={() => setDetail({ kind: 'game', title: `${game.away_team} @ ${game.home_team}`, rows: data.picks.filter(pick => pick.game_id === game.id) })}>Voir les choix</button>
+            onClick={() => setDetail({ kind: 'game', title: `${game.away_team} @ ${game.home_team}`, rows: data.picks.filter(pick => pick.game_id === game.id).map(pick => publishedChoice(pick, game, results)) })}>Voir les choix</button>
         </div>;
       }}
       renderRoundSummary={round => <div className={styles.roundNote}>
@@ -148,7 +168,7 @@ export function CollectiveView({ data, liveGames = {}, liveError = false, seedSn
     />
     <section className={styles.section} aria-labelledby="collective-paths">
       <h2 id="collective-paths">Prédictions Super Bowl 🏆</h2><p className={styles.muted}>{current.title}</p>
-      {!paths.length ? <p className={styles.muted}>Aucune prédiction soumise pour cette ronde.</p> : <div className={styles.predictions}>
+      {pendingPrivacy ? <p className={styles.muted}>Parcours masqués jusqu’à ta soumission ou au dernier coup d’envoi.</p> : !paths.length ? <p className={styles.muted}>Aucune prédiction soumise pour cette ronde.</p> : <div className={styles.predictions}>
         {paths.map(group => <button type="button" className={`${styles.button} ${styles.teamButton}`} key={group.team}
           onClick={() => setDetail({ kind: 'path', title: `${group.team} — Prédictions Super Bowl`, groups: [group] })}>
           <Photo name={group.team} src={logo(group.team, data.teams)} /><span>{group.team}</span><strong>{group.rows.length}</strong>
@@ -175,7 +195,8 @@ export default function CollectivePlayoffTree() {
   useEffect(() => {
     let cancelled = false;
     setError(false);
-    getPlayoffContext(supabase).then(({season})=>loadCollectiveData(supabase,season)).then(next => {
+    getPlayoffContext(supabase).then(({season})=>loadCollectiveData(supabase,season,{includeGameStatus:true})).then(async next => {
+      if (!next.requiresSignIn) next.processed = await loadProcessedResults(supabase, next.rounds, next.season);
       if (cancelled) return;
       setData(next);
     }).catch(error => { console.error('[Collective playoffs] Chargement', error.message); if (!cancelled) setError(true); });

@@ -1,5 +1,7 @@
 'use client';
 
+import SubmissionCard from './SubmissionCard';
+import FullUpdateStatus from '../components/FullUpdateStatus';
 import SeasonLifecycle from '../components/SeasonLifecycle';
 import { useEffect, useRef, useState } from 'react';
 import { supabase } from '../../../lib/supabase';
@@ -45,7 +47,6 @@ export async function requestRound(body) {
 }
 
 function RoundConfirmation({
-  action,
   name,
   busy,
   onCancel,
@@ -80,14 +81,13 @@ function RoundConfirmation({
       }}
     >
       <h2 id="round-confirm-title">
-        {action === 'advance'
-          ? 'Passer à la ronde suivante'
-          : action === 'finalize' ? 'Finaliser la ronde'
-          : 'Préparer / ouvrir le Wild Card'}
+        Passer à la ronde suivante
       </h2>
 
       <p>
-        {action === 'finalize' ? 'Les résultats calculés seront verrouillés définitivement. Vérifie les classements avant de confirmer.' : action === 'advance' ? `${name} sera ouverte seulement si ses affrontements et horaires officiels ESPN sont disponibles. La ronde actuelle sera finalisée définitivement dans la même opération. Si une étape échoue, aucune de ces modifications ne sera enregistrée.` : `${name} sera ouverte seulement si ses affrontements et horaires officiels ESPN sont disponibles. Les résultats de la ronde finalisée restent inchangés.`}
+        {name} sera ouverte seulement si ses affrontements et horaires officiels ESPN sont disponibles.
+        La ronde actuelle sera finalisée définitivement dans la même opération.
+        Vérifie les dernières corrections ESPN avant de confirmer.
       </p>
 
       <div className={styles.actions}>
@@ -133,8 +133,8 @@ export default function RoundAdmin({
   const [pending, setPending] =
     useState(null);
 
-  const [warnings, setWarnings] =
-    useState([]);
+  const [updateState, setUpdateState] = useState(null);
+  const [stale, setStale] = useState(false);
 
   const inFlight = useRef(false);
 
@@ -161,6 +161,41 @@ export default function RoundAdmin({
     };
   }, [request, season]);
 
+  // Refresh only the existing Admin read. Never start an ESPN update from a timer.
+  useEffect(() => {
+    if (!activeMode || busy || pending || !(data?.submissions?.remaining || data?.submissionsUnavailable)) return;
+    let cancelled = false, loading = false, timer;
+    async function refresh() {
+      if (cancelled || loading || inFlight.current || document.hidden) return;
+      loading = true;
+      clearTimeout(timer);
+      try {
+        const result = await request({action:'read', season});
+        if (!cancelled && !inFlight.current) {
+          if (roundSummary(result.data).current.id !== roundSummary(data).current.id) {
+            setUpdateState(null);
+            setMessage('');
+          }
+          setData(result.data);
+          setStale(false);
+        }
+      } catch {
+        if (!cancelled) {
+          setStale(true);
+          timer = setTimeout(refresh, 60000);
+        }
+      } finally { loading = false; }
+    }
+    const untilKickoff = data.submissions?.nextKickoffInMs;
+    timer = setTimeout(refresh, untilKickoff == null ? 60000 : Math.min(60000, Math.max(1000, untilKickoff + 100)));
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [activeMode, busy, data, pending, request, season]);
+
   let view;
   let invalid = '';
 
@@ -185,7 +220,8 @@ export default function RoundAdmin({
     setBusy(true);
     setError('');
     setMessage('');
-    setWarnings([]);
+    const roundName = view.definition.name;
+    setUpdateState(action === 'update' ? {status:'running', roundName} : null);
 
     try {
       const result =
@@ -193,28 +229,25 @@ export default function RoundAdmin({
           action,
           season,
           roundKey,
-          confirmed:
-            [
-              'prepare',
-              'advance',
-              'finalize',
-            ].includes(action),
+          confirmed: action === 'advance',
         });
 
       setData(result.data);
-
-      setMessage(
-        result.message ||
-          'Ronde mise à jour.'
-      );
-
-      setWarnings(
-        result.warnings || []
-      );
+      setStale(false);
+      if (action === 'update') {
+        setUpdateState({
+          status: result.warnings?.length ? 'partial' : 'success',
+          roundName, completed: result.completed, warnings: result.warnings,
+        });
+      } else {
+        setMessage(result.message || 'Ronde mise à jour.');
+      }
     } catch (e) {
-      setError(
-        `${e.message} Les données affichées sont conservées. Recharge la page avant de réessayer.`
-      );
+      if (action === 'update') {
+        setUpdateState({status:'error', roundName, error:{message:e.message}});
+      } else {
+        setError(`${e.message} Les données affichées sont conservées. Recharge la page avant de réessayer.`);
+      }
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -268,25 +301,7 @@ export default function RoundAdmin({
         </p>
       )}
 
-      {warnings.length > 0 && (
-        <div role="alert">
-          <p>
-            Mise à jour partielle :
-            certains résultats n’ont
-            pas été actualisés.
-          </p>
-
-          <ul>
-            {warnings.map(
-              (warning) => (
-                <li key={warning}>
-                  {warning}
-                </li>
-              )
-            )}
-          </ul>
-        </div>
-      )}
+      {updateState && <FullUpdateStatus state={updateState} />}
 
       {!data && !error && (
         <p>
@@ -304,7 +319,7 @@ export default function RoundAdmin({
             }
           >
             {active && (
-              <details open={view.current.status !== 'scored'} className={styles.operationCard}>
+              <details open={view.current.status !== 'scored' || !!view.current.publication_pending} className={styles.operationCard}>
               <summary>Mise à jour des résultats</summary>
               <section
                 className={`card ${styles.operationCard}`}
@@ -345,7 +360,7 @@ export default function RoundAdmin({
                       )
                     }
                   >
-                    {busy
+                    {busy && !pending
                       ? 'En cours…'
                       : 'Mise à jour complète'}
                   </button>
@@ -384,10 +399,7 @@ export default function RoundAdmin({
                 <span
                   className={`${styles.badge} ${styles.draft}`}
                 >
-                  {
-                    view.current
-                      .status
-                  }
+                  {{draft:'Brouillon', open:'Ouverte', locked:'En cours', scored:'Calculée', finalized:'Finalisée'}[view.current.status]}
                 </span>
               </div>
 
@@ -426,20 +438,13 @@ export default function RoundAdmin({
                 </div>
 
                 <div>
-                  <dt>
-                    Choix complets
-                  </dt>
-
-                  <dd>
-                    {
-                      data.completeMatchParticipants
-                    }
-                  </dd>
+                  <dt>Soumissions</dt>
+                  <dd>{data.submissions ? `${data.submissions.completed} / ${data.submissions.total}` : '—'}</dd>
                 </div>
 
                 <div>
                   <dt>
-                    Premier kickoff
+                    Gel Admin QB
                   </dt>
 
                   <dd>
@@ -449,6 +454,7 @@ export default function RoundAdmin({
                         ).toLocaleString(
                           'fr-CA',
                           {
+                            timeZone: 'America/Toronto',
                             dateStyle:
                               'medium',
                             timeStyle:
@@ -460,6 +466,9 @@ export default function RoundAdmin({
                 </div>
               </dl>
 
+              {view.current.publication_pending && (
+                <p role="alert" className={styles.roundBlocked}>La dernière publication est conservée. Relance la mise à jour avant de finaliser.</p>
+              )}
               {view.blocked && (
                 <p
                   className={
@@ -476,7 +485,7 @@ export default function RoundAdmin({
 
               {active &&
                 index < 3 &&
-                !view.canAdvance && (
+                !view.canAdvance && !view.current.publication_pending && (
                   <p
                     className={
                       styles.helperText
@@ -518,7 +527,7 @@ export default function RoundAdmin({
                   </div>
                 )}
 
-              {activeMode && index === 3 && ['scored','finalized'].includes(view.current.status) && <SeasonLifecycle finish/>}
+              {activeMode && !busy && !view.current.publication_pending && index === 3 && ['scored','finalized'].includes(view.current.status) && <SeasonLifecycle finish/>}
 
               {index === 3 && (
                 <p>
@@ -541,6 +550,11 @@ export default function RoundAdmin({
                 )}
             </section>
           </div>
+
+          {activeMode && (stale || data.submissionsUnavailable) && (
+            <p className={styles.error} role="alert">Suivi des choix indisponible. Nouvelle tentative automatique.</p>
+          )}
+          {activeMode && data.submissions && !stale && <SubmissionCard summary={data.submissions} roundName={view.definition.name}/>}
 
           {view.games.length > 0 && (
             <section

@@ -1094,12 +1094,23 @@ async function handleMandatoryPasswordChange() {
    * =========================================================
    */
 
-  if(phase==='playoffs' && (!sessionResolved || (user && (
+  if((phase==='playoffs' || phase==='offseason') && (!sessionResolved || (user && (
     !profile || profile.id!==user.id ||
     (!mustChangePassword && (!profile.display_name?.trim() || !profile.real_name?.trim()))
   )))) return <main className="page"><section className="card" role="status">Chargement…</section></main>;
 
   if(phase==='playoffs' && user && profile?.display_name?.trim() && profile?.real_name?.trim() && !mustChangePassword) return playoffsHome;
+  if(phase==='offseason' && user && !mustChangePassword) {
+    return <main className="page">
+      <section className="card">
+        <h1>Intersaison</h1>
+        {profile?.is_admin === true
+          ? <a className="button" href="/admin">Ouvrir l’administration</a>
+          : <p role="alert">Accès administrateur requis.</p>}
+        <button className="button-secondary" onClick={handleLogout}>Se déconnecter</button>
+      </section>
+    </main>;
+  }
 
   return (
     <main
@@ -1144,7 +1155,7 @@ async function handleMandatoryPasswordChange() {
         </h1>
 
         <p>
-          Prêt pour la semaine?
+          {phase==='offseason' ? 'Connexion Admin · Intersaison' : 'Prêt pour la semaine?'}
         </p>
       </section>
 
@@ -1868,7 +1879,7 @@ async function handleMandatoryPasswordChange() {
             </p>
           </div>
 
-          <div
+          {phase !== 'offseason' && <div
             style={{
               display:
                 "grid",
@@ -1974,7 +1985,7 @@ async function handleMandatoryPasswordChange() {
             >
               Créer un compte
             </button>
-          </div>
+          </div>}
 
           <h2>
             {authMode ===

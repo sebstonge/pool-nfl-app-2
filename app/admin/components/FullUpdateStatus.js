@@ -7,6 +7,13 @@ const STEPS = [
   { key: "rankings", label: "Classements", singular: "joueur", plural: "joueurs" },
 ];
 
+const PLAYOFF_STEPS = [
+  STEPS[0],
+  { key: "qb", label: "QB Ratings", singular: "rating crédité", plural: "ratings crédités" },
+  { key: "points", label: "Points", singular: "joueur", plural: "joueurs" },
+  STEPS[3],
+];
+
 function countLabel(count, singular, plural) {
   return typeof count === "number" && Number.isFinite(count)
     ? `${count.toLocaleString("fr-CA")} ${count === 1 ? singular : plural}`
@@ -19,6 +26,7 @@ export default function FullUpdateStatus({ state }) {
   const {
     status,
     week,
+    roundName,
     activeStep,
     completed = {},
     stepStates = {},
@@ -30,7 +38,8 @@ export default function FullUpdateStatus({ state }) {
   const isError = status === "error";
   const isPartial = status === "partial";
   const failedKey = error?.step || (isError ? activeStep : null);
-  const failedStep = STEPS.find((step) => step.key === failedKey);
+  const steps = roundName ? PLAYOFF_STEPS : STEPS;
+  const failedStep = steps.find((step) => step.key === failedKey);
   const weekLabel = week == null ? "de la semaine en cours" : `de la semaine ${week}`;
   const title = isSuccess
     ? "✓ Mise à jour complétée"
@@ -41,7 +50,12 @@ export default function FullUpdateStatus({ state }) {
         ? `Échec de la mise à jour — ${failedStep.label}`
         : "Échec de la mise à jour"
       : "Mise à jour en cours";
-  const subtitle = isSuccess
+  const subtitle = roundName
+    ? `${roundName} · ${isSuccess ? "Résultats calculés. Vérifie-les avant de finaliser."
+      : isPartial ? "Mise à jour à reprendre avant la finalisation."
+      : isError ? "Vérifie l’état de la ronde avant de réessayer."
+      : "Vérification des matchs et calcul des résultats…"}`
+    : isSuccess
     ? week == null
       ? "Toutes les données sont à jour."
       : `Toutes les données de la semaine ${week} sont à jour.`
@@ -67,7 +81,7 @@ export default function FullUpdateStatus({ state }) {
         <p className={styles.subtitle}>{subtitle}</p>
 
         <ol className={styles.steps} aria-label="Étapes de la mise à jour">
-          {STEPS.map((step) => {
+          {steps.map((step) => {
             const isFailed = step.key === failedKey || stepStates[step.key]?.status === "error";
             const isStepPartial = stepStates[step.key]?.status === "partial";
             const isDone = Object.prototype.hasOwnProperty.call(completed, step.key);
