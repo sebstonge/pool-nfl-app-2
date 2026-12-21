@@ -1,10 +1,9 @@
 "use client";
 import {regularGameResult,regularPickResult,REGULAR_TIE_NOTE} from "../../lib/seasons/regularResults.mjs";
 import {confirmLegacyRegularResults} from "../../lib/seasons/regularResultEvidence.mjs";
-import {regularClient} from "../../lib/seasons/regularClient.mjs";
+import RegularWeekAccess from "../components/regular-weeks/RegularWeekAccess";
 import { regularQbResult, selectionSnapshot } from "../../lib/seasons/qbSnapshot.mjs";
 import {createLiveFinalSignal,isFinalEspnCompetition} from "../../lib/regular-admin/liveFinalSignal.mjs";
-const supabase=regularClient(rawSupabase);
 
 import { useEffect, useState } from "react";
 import { supabase as rawSupabase } from "../../lib/supabase";
@@ -2250,6 +2249,11 @@ function GamePicksCard({
    ========================================================= */
 
 export default function TousLesChoix() {
+  return <RegularWeekAccess title="Tous les choix 👀" screen={WeekScreen} />;
+}
+
+function WeekScreen({ user, settings, supabase }) {
+  const currentWeek = settings.current_week;
   const [signalFinalGames] = useState(() => createLiveFinalSignal(rawSupabase.auth));
   const [
     players,
@@ -2284,15 +2288,8 @@ const [
   allWeekGames,
   setAllWeekGames,
 ] = useState([]);
-  const [
-    currentWeek,
-    setCurrentWeek,
-  ] = useState(null);
-
-  const [
-    viewedWeek,
-    setViewedWeek,
-  ] = useState(null);
+  const [baseReady, setBaseReady] = useState(false);
+  const [viewedWeek, setViewedWeek] = useState(currentWeek);
 
   const previewing = currentWeek != null && viewedWeek > currentWeek;
 
@@ -2334,17 +2331,10 @@ const [
 
   const {theme, pageClassName, gameAccent} = useSeasonalTheme(weekGames, {activeWeek: currentWeek, viewedWeek});
 
-  const [viewerId, setViewerId] = useState(null);
-  useEffect(() => {
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_, session) => {
-      setViewerId(session?.user?.id ?? null);
-    });
-    return () => subscription.unsubscribe();
-  }, []);
   // Decorate only the picks returned by the normal, permission-filtered query.
   const visibleWeek = !loading && viewedWeek === currentWeek && qbPicks.length > 0 &&
     qbPicks.every(pick => Number(pick.week) === viewedWeek) ? viewedWeek : null;
-  const uncertainty = useQbUncertainty(supabase, viewerId, visibleWeek);
+  const uncertainty = useQbUncertainty(supabase, user.id, visibleWeek);
 
     /* =========================================================
      RESPONSIVE
@@ -2385,21 +2375,6 @@ const [
 
   useEffect(() => {
     async function loadBaseData() {
-      setLoading(true);
-
-      const {
-        data: settingsData,
-      } = await supabase
-        .from("settings")
-        .select("*")
-        .single();
-
-      const activeWeek =
-        Number(
-          settingsData
-            ?.current_week
-        ) || 1;
-
       const {
         data: teamsData,
       } = await supabase
@@ -2409,8 +2384,7 @@ const [
       setTeams(
         teamsData || []
       );
-      setCurrentWeek(activeWeek);
-      setViewedWeek(activeWeek);
+      setBaseReady(true);
 
       const {
         data: usersData,
@@ -2429,7 +2403,7 @@ const [
 
     }
 
-    loadBaseData();
+    loadBaseData().catch(() => setMessage("Chargement impossible. Recharge la page."));
   }, []);
 
   /* =========================================================
@@ -2438,6 +2412,7 @@ const [
 
   useEffect(() => {
     if (
+      !baseReady ||
       viewedWeek == null ||
       viewedWeek > currentWeek ||
       currentWeek == null
@@ -2774,11 +2749,17 @@ const [
       setLoading(false);
     }
 
-    loadWeekData();
+    loadWeekData().catch(() => {
+      if (!cancelled) {
+        setLoading(false);
+        setMessage("Chargement impossible. Recharge la page.");
+      }
+    });
     return () => { cancelled = true; };
   }, [
     viewedWeek,
     currentWeek,
+    baseReady,
   ]);
 
   /* =========================================================

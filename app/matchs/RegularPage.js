@@ -1,10 +1,9 @@
 "use client";
 import {regularPickResult,REGULAR_TIE_NOTE} from "../../lib/seasons/regularResults.mjs";
 import {confirmLegacyRegularResults} from "../../lib/seasons/regularResultEvidence.mjs";
-import {regularClient} from "../../lib/seasons/regularClient.mjs";
+import RegularWeekAccess from "../components/regular-weeks/RegularWeekAccess";
 import {loadRegularOrder,remainingSelectionOrder,assertRegularTurn} from "../../lib/seasons/selectionOrder.mjs";
 import {createLiveFinalSignal,isFinalEspnCompetition} from "../../lib/regular-admin/liveFinalSignal.mjs";
-const supabase=regularClient(rawSupabase);
 
 import { useEffect, useMemo, useState } from "react";
 import { supabase as rawSupabase } from "../../lib/supabase";
@@ -35,7 +34,7 @@ function normalizeName(value = "") {
     .trim();
 }
 
-function readStartingQbs() {
+function readStartingQbs(supabase) {
   return supabase.from("qbs").select("*").eq("active", true).eq("is_active_starter", true).order("name");
 }
 
@@ -1504,17 +1503,14 @@ marginTop:
    ========================================================= */
 
 export default function Matchs() {
-  const [signalFinalGames] = useState(() => createLiveFinalSignal(rawSupabase.auth));
-  const [regularWritesPaused,setRegularWritesPaused]=useState(false);
-  const [
-    user,
-    setUser,
-  ] = useState(null);
+  return <RegularWeekAccess title="Mes choix ✅" screen={WeekScreen} />;
+}
 
-  const [
-    currentWeek,
-    setCurrentWeek,
-  ] = useState(null);
+function WeekScreen({ user, settings, supabase }) {
+  const currentWeek = settings.current_week;
+  const [signalFinalGames] = useState(() => createLiveFinalSignal(rawSupabase.auth));
+  const [regularWritesPaused,setRegularWritesPaused]=useState(settings.regular_writes_paused === true);
+  const [loadStatus, setLoadStatus] = useState("loading");
 
   /*
    * Matchs DU POOL seulement.
@@ -1662,34 +1658,7 @@ export default function Matchs() {
      ========================================================= */
 
   async function loadData() {
-    const {
-      data: sessionData,
-    } =
-      await supabase.auth.getSession();
-
-    const currentUser =
-      sessionData.session?.user ??
-      null;
-
-    setUser(currentUser);
-
-    /* ================= SEMAINE ================= */
-
-    const {
-      data: settingsData,
-    } =
-      await supabase
-        .from("settings")
-        .select("*")
-        .single();
-
-    const week =
-      Number(
-        settingsData?.current_week
-      ) || 1;
-
-    setCurrentWeek(week);
-    setRegularWritesPaused(settingsData?.regular_writes_paused===true);
+    const week = currentWeek;
 
     /* ================= ÉQUIPES ================= */
 
@@ -1726,12 +1695,7 @@ export default function Matchs() {
           }
         );
 
-    if (allWeekGamesError) {
-      console.error(
-        "Erreur chargement horaire NFL :",
-        allWeekGamesError.message
-      );
-    }
+    if (allWeekGamesError) throw allWeekGamesError;
 
     const weekSchedule = await confirmLegacyRegularResults(allWeekGamesData || [],teamsData || [],{
       season: await supabase.regularSeason?.(),
@@ -1759,15 +1723,11 @@ export default function Matchs() {
 
     /* ================= QB ACTIFS ================= */
 
-    const { data: qbsData } = await readStartingQbs();
+    const { data: qbsData } = await readStartingQbs(supabase);
 
     setQbs(
       qbsData || []
     );
-
-    if (!currentUser) {
-      return;
-    }
 
     /* =========================================================
        ORDRE DE SÉLECTION QB
@@ -1846,7 +1806,7 @@ export default function Matchs() {
         .select("*")
         .eq(
           "user_id",
-          currentUser.id
+          user.id
         );
 
     if (picksError) {
@@ -1899,7 +1859,7 @@ export default function Matchs() {
         `)
         .eq(
           "user_id",
-          currentUser.id
+          user.id
         )
         .eq(
           "week",
@@ -2199,7 +2159,7 @@ export default function Matchs() {
         `)
         .eq(
           "user_id",
-          currentUser.id
+          user.id
         )
         .lt(
           "week",
@@ -2304,8 +2264,17 @@ export default function Matchs() {
 
     setQbMenuContext({ playingTeams, takenQbIds, previousQbPicks, previousRatings });
   }
-     useEffect(() => {
-    loadData();
+  async function refreshData() {
+    try {
+      await loadData();
+      setLoadStatus("ready");
+    } catch {
+      setLoadStatus("error");
+    }
+  }
+
+  useEffect(() => {
+    refreshData();
   }, []);
 
   useEffect(() => {
@@ -2314,7 +2283,7 @@ export default function Matchs() {
     let version = 0;
     async function refreshQbCatalog() {
       const request = ++version;
-      const { data, error } = await readStartingQbs();
+      const { data, error } = await readStartingQbs(supabase);
       if (cancelled || request !== version || error || !data) return;
       setQbs(data);
       setSelectedQb(previous => previous && data.some(qb => qb.id === previous.id
@@ -3187,7 +3156,7 @@ export default function Matchs() {
         "Choix soumis ✅"
       );
 
-      await loadData();
+      await refreshData();
     };
 
   const gamesToPick =
@@ -3242,6 +3211,14 @@ export default function Matchs() {
       {previewing ? (
         <FutureSchedule key={viewedWeek} client={supabase} currentWeek={currentWeek}
           week={viewedWeek} getTeamLogo={getTeamLogo} />
+      ) : loadStatus !== "ready" ? (
+        <section className="card" role="status">
+          {loadStatus === "loading" ? "Chargement des choix…" :
+            <button type="button" className="button-secondary" onClick={() => {
+              setLoadStatus("loading");
+              refreshData();
+            }}>Choix indisponibles · Réessayer</button>}
+        </section>
       ) : (
         <>
 
