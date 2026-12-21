@@ -10,6 +10,7 @@ import { useEffect, useMemo, useState } from "react";
 import { supabase as rawSupabase } from "../../lib/supabase";
 import PersonalSelectionTime from "./PersonalSelectionTime";
 import { QbName, isUncertain, useQbUncertainty } from "./QbUncertainty";
+import { FutureSchedule, WeekNavigator } from "../components/regular-weeks/WeekBrowser";
 import BottomNav from "../components/BottomNav";
 import useSeasonalTheme from "../components/seasonal/useSeasonalTheme";
 import HistoryBadge from "../components/HistoryBadge";
@@ -1558,7 +1559,11 @@ export default function Matchs() {
     qbMenuOpen,
     setQbMenuOpen,
   ] = useState(false);
-  const uncertainty = useQbUncertainty(supabase, user?.id, currentWeek, qbMenuOpen);
+  // Keep the active form and its draft bound to currentWeek throughout a preview.
+  const [previewWeek, setPreviewWeek] = useState(null);
+  const previewing = currentWeek != null && previewWeek > currentWeek;
+  const viewedWeek = previewing ? previewWeek : currentWeek;
+  const uncertainty = useQbUncertainty(supabase, previewing ? null : user?.id, currentWeek, qbMenuOpen);
 
   const [
     existingQbPick,
@@ -1618,7 +1623,7 @@ export default function Matchs() {
     setLiveGames,
   ] = useState({});
 
-  const {theme, pageClassName, gameAccent} = useSeasonalTheme(games, {activeWeek: currentWeek});
+  const {theme, pageClassName, gameAccent} = useSeasonalTheme(games, {activeWeek: currentWeek, viewedWeek});
 
     /* =========================================================
      RESPONSIVE
@@ -2304,7 +2309,7 @@ export default function Matchs() {
   }, []);
 
   useEffect(() => {
-    if (!user?.id || currentWeek == null || existingQbPick) return;
+    if (previewing || !user?.id || currentWeek == null || existingQbPick) return;
     let cancelled = false;
     let version = 0;
     async function refreshQbCatalog() {
@@ -2327,7 +2332,7 @@ export default function Matchs() {
       if (fallback != null) window.clearInterval(fallback);
       rawSupabase.removeChannel(channel);
     };
-  }, [user?.id, currentWeek, Boolean(existingQbPick), qbMenuOpen]);
+  }, [user?.id, currentWeek, Boolean(existingQbPick), qbMenuOpen, previewing]);
 
      /* =========================================================
      ESPN TEMPORAIRE — LIVE + POST
@@ -2343,6 +2348,7 @@ export default function Matchs() {
      * n'est pas admissible au pool.
      */
     if (
+      previewing ||
       currentWeek == null ||
       allWeekGames.length === 0
     ) {
@@ -2532,6 +2538,7 @@ export default function Matchs() {
   }, [
     allWeekGames,
     currentWeek,
+    previewing,
     signalFinalGames,
   ]);
 
@@ -2904,6 +2911,7 @@ export default function Matchs() {
 
   const submitEverything =
     async () => {
+      if (previewing || currentWeek == null) return;
       if (!user) {
         setMessage(
           "Connecte-toi avant de soumettre."
@@ -3222,11 +3230,20 @@ export default function Matchs() {
     >
       <section className="header-card">
         <h1>Mes choix ✅</h1>
-
-        <p>
-          Semaine {currentWeek || "..."}
-        </p>
       </section>
+
+      <WeekNavigator client={supabase} currentWeek={currentWeek} viewedWeek={viewedWeek}
+        onChange={week => {
+          setQbMenuOpen(false);
+          setPreviewWeek(week > currentWeek ? week : null);
+        }}
+      />
+
+      {previewing ? (
+        <FutureSchedule key={viewedWeek} client={supabase} currentWeek={currentWeek}
+          week={viewedWeek} getTeamLogo={getTeamLogo} />
+      ) : (
+        <>
 
       {regularWritesPaused && <section className="card" role="status"><h2>Maintenance en cours</h2><p>Les soumissions sont temporairement indisponibles. Réessaie dans quelques minutes.</p></section>}
 
@@ -6050,6 +6067,8 @@ isDesktop={isDesktop}
             {currentWeek}.
           </p>
         </section>
+      )}
+        </>
       )}
       <BottomNav />
     </main>

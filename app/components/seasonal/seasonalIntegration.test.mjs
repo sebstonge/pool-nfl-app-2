@@ -126,7 +126,7 @@ test('regular surfaces share one detector; historical collective pages and playo
   const collectiveSource=await read('../../tous-les-choix/RegularPage.js');
   assert.match(homeSource,/useSeasonalTheme\(seasonalSchedule\?\.games,[\s\S]*?enabled: phase === 'regular'/);
   assert.match(homeSource,/if \(!user \|\| phase !== 'regular'\)/);
-  assert.match(personalSource,/useSeasonalTheme\(games, \{activeWeek: currentWeek\}\)/);
+  assert.match(personalSource,/useSeasonalTheme\(games, \{activeWeek: currentWeek, viewedWeek\}\)/);
   assert.match(collectiveSource,/useSeasonalTheme\(weekGames, \{activeWeek: currentWeek, viewedWeek\}\)/);
   for(const source of [homeSource,personalSource,collectiveSource]){
     assert.match(source,/data-seasonal-theme=\{theme \|\| undefined\}/);

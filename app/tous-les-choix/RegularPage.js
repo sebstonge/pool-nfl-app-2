@@ -8,6 +8,7 @@ const supabase=regularClient(rawSupabase);
 
 import { useEffect, useState } from "react";
 import { supabase as rawSupabase } from "../../lib/supabase";
+import { FutureSchedule, WeekNavigator } from "../components/regular-weeks/WeekBrowser";
 import BottomNav from "../components/BottomNav";
 import { QbName, useQbUncertainty } from "../matchs/QbUncertainty";
 import useSeasonalTheme from "../components/seasonal/useSeasonalTheme";
@@ -716,134 +717,6 @@ function findQbGameData(
 
     passer,
   };
-}
-
-/* =========================================================
-   NAVIGATION SEMAINES
-   ========================================================= */
-
-function WeekNavigator({
-  viewedWeek,
-  currentWeek,
-  availableWeeks,
-  onChange,
-}) {
-  const index =
-    availableWeeks.indexOf(viewedWeek);
-
-  const previousWeek =
-    index > 0
-      ? availableWeeks[index - 1]
-      : null;
-
-  const nextWeek =
-    index >= 0 &&
-    index <
-      availableWeeks.length - 1
-      ? availableWeeks[index + 1]
-      : null;
-
-  return (
-    <section
-      className="card"
-      style={{
-        padding: 12,
-      }}
-    >
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns:
-            "48px 1fr 48px",
-          gap: 10,
-          alignItems: "center",
-        }}
-      >
-        <button
-          type="button"
-          disabled={previousWeek == null}
-          onClick={() => {
-            if (previousWeek != null) {
-              onChange(previousWeek);
-            }
-          }}
-          style={{
-            height: 44,
-            borderRadius: 14,
-            border:
-              "1px solid rgba(148,163,184,0.18)",
-            background:
-              previousWeek != null
-                ? "rgba(34,197,94,0.10)"
-                : "rgba(148,163,184,0.05)",
-            color:
-              previousWeek != null
-                ? "#86efac"
-                : "#475569",
-            fontSize: 24,
-            fontWeight: 900,
-          }}
-        >
-          ‹
-        </button>
-
-        <div
-          style={{
-            textAlign: "center",
-          }}
-        >
-          <strong
-            style={{
-              display: "block",
-              color: "#f8fafc",
-              fontSize: 18,
-            }}
-          >
-            Semaine {viewedWeek}
-          </strong>
-
-          <span
-            style={{
-              color: "#94a3b8",
-              fontSize: 12,
-            }}
-          >
-            {viewedWeek === currentWeek
-              ? "Semaine active"
-              : "Historique"}
-          </span>
-        </div>
-
-        <button
-          type="button"
-          disabled={nextWeek == null}
-          onClick={() => {
-            if (nextWeek != null) {
-              onChange(nextWeek);
-            }
-          }}
-          style={{
-            height: 44,
-            borderRadius: 14,
-            border:
-              "1px solid rgba(148,163,184,0.18)",
-            background:
-              nextWeek != null
-                ? "rgba(34,197,94,0.10)"
-                : "rgba(148,163,184,0.05)",
-            color:
-              nextWeek != null
-                ? "#86efac"
-                : "#475569",
-            fontSize: 24,
-            fontWeight: 900,
-          }}
-        >
-          ›
-        </button>
-      </div>
-    </section>
-  );
 }
 
 /* =========================================================
@@ -2421,10 +2294,7 @@ const [
     setViewedWeek,
   ] = useState(null);
 
-  const [
-    availableWeeks,
-    setAvailableWeeks,
-  ] = useState([]);
+  const previewing = currentWeek != null && viewedWeek > currentWeek;
 
   const [
     qbSeasonAverages,
@@ -2557,48 +2427,6 @@ const [
         usersData || []
       );
 
-      const {
-        data: weeksData,
-      } = await supabase
-        .from("games")
-        .select("week")
-        .eq(
-          "is_pool_eligible",
-          true
-        );
-
-      const weeks =
-        Array.from(
-          new Set(
-            (
-              weeksData || []
-            )
-              .map((game) =>
-                Number(
-                  game.week
-                )
-              )
-              .filter(
-                (week) =>
-                  Number.isFinite(
-                    week
-                  ) &&
-                  week <=
-                    activeWeek
-              )
-          )
-        ).sort(
-          (a, b) =>
-            a - b
-        );
-
-      setAvailableWeeks(
-        weeks.length > 0
-          ? weeks
-          : [activeWeek]
-      );
-
-      setLoading(false);
     }
 
     loadBaseData();
@@ -2611,11 +2439,13 @@ const [
   useEffect(() => {
     if (
       viewedWeek == null ||
+      viewedWeek > currentWeek ||
       currentWeek == null
     ) {
       return;
     }
 
+    let cancelled = false;
     async function loadWeekData() {
       setLoading(true);
       setMessage("");
@@ -2661,6 +2491,7 @@ const [
           }
         );
 
+      if (cancelled) return;
       if (gamesError) {
         setMessage(
           "Erreur matchs : " +
@@ -2679,6 +2510,7 @@ const [
         season: await supabase.regularSeason?.(),
       });
 
+      if (cancelled) return;
       setAllWeekGames(
         allGames
       );
@@ -2729,6 +2561,7 @@ const [
             gameIds
           );
 
+        if (cancelled) return;
         if (picksError) {
           setMessage(
             "Erreur choix : " +
@@ -2775,6 +2608,7 @@ const [
           }
         );
 
+      if (cancelled) return;
       if (qbError) {
         setMessage(
           "Erreur QB : " +
@@ -2802,6 +2636,7 @@ const [
           viewedWeek
         );
 
+      if (cancelled) return;
       if (ratingsError) {
         setMessage(
           "Erreur ratings : " +
@@ -2854,6 +2689,7 @@ const [
           viewedWeek
         );
 
+      if (cancelled) return;
       if (
         weeklyQbStatsError
       ) {
@@ -2939,6 +2775,7 @@ const [
     }
 
     loadWeekData();
+    return () => { cancelled = true; };
   }, [
     viewedWeek,
     currentWeek,
@@ -3347,31 +3184,20 @@ const [
         <h1>
           Tous les choix 👀
         </h1>
-
-        <p>
-          Choix de tous les joueurs
-          pour la semaine{" "}
-          {viewedWeek || "..."}.
-        </p>
       </section>
 
-      <WeekNavigator
-        viewedWeek={
-          viewedWeek
-        }
-        availableWeeks={
-          availableWeeks
-        }
-        currentWeek={
-          currentWeek
-        }
-        onChange={
-          setViewedWeek
-        }
-        isMobile={
-          isMobile
-        }
+      <WeekNavigator client={supabase} currentWeek={currentWeek} viewedWeek={viewedWeek}
+        history onChange={week => {
+          setLoading(true);
+          setMessage("");
+          setViewedWeek(week);
+        }}
       />
+
+      {previewing && (
+        <FutureSchedule key={viewedWeek} client={supabase} currentWeek={currentWeek}
+          week={viewedWeek} getTeamLogo={getTeamLogo} />
+      )}
 
       {message && (
         <p
@@ -3384,7 +3210,7 @@ const [
         </p>
       )}
 
-      {loading && (
+      {!previewing && loading && (
         <p
           style={{
             color: "#94a3b8",
@@ -3395,7 +3221,7 @@ const [
         </p>
       )}
 
-      {!loading && (
+      {!previewing && !loading && !message && (
         <>
           {/* =================================================
               QB DE LA SEMAINE
