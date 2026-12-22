@@ -919,6 +919,24 @@ function SelectionOrderBar({
    CARTE D'UN MATCH DÉJÀ SOUMIS
    ========================================================= */
 
+// Keep the collective card's center column, with extra space for long names on small phones.
+const mobileScoreWidth = "clamp(24px, 100vw - 306px, 72px)";
+
+function gameCardProps(isMobile, isDesktop, editing = false) {
+  if (isMobile) return { className: "card", style: { minWidth: 0, overflow: "hidden" } };
+  return {
+    style: {
+      minWidth: 0,
+      padding: editing ? (isDesktop ? 18 : "24px 0") : (isDesktop ? "0 18px" : 0),
+      borderRadius: isDesktop ? 18 : 0,
+      background: isDesktop ? "rgba(15,23,42,0.48)" : "transparent",
+      border: isDesktop ? "1px solid rgba(148,163,184,0.13)" : "none",
+      borderBottom: editing && !isDesktop ? "1px solid rgba(148,163,184,0.12)" : undefined,
+      overflow: editing ? undefined : "hidden",
+    },
+  };
+}
+
 function SubmittedGameCard({
   game,
   preview = false,
@@ -1066,12 +1084,8 @@ function SubmittedGameCard({
   return (
     <div
       style={{
-        padding: isMobile
-          ? "18px 0"
-          : "20px 0",
-        borderBottom: isDesktop
-  ? "none"
-  : "1px solid rgba(148,163,184,0.12)",
+        padding: isMobile ? 0 : "20px 0",
+        borderBottom: isMobile || isDesktop ? "none" : "1px solid rgba(148,163,184,0.12)",
       }}
     >
       {/* ================= STATUT / DATE ================= */}
@@ -1099,8 +1113,8 @@ function SubmittedGameCard({
           gap: isMobile
             ? 8
             : 18,
-          alignItems: "center",
-          marginTop: 14,
+          alignItems: isMobile ? "start" : "center",
+          marginTop: isMobile ? 18 : 14,
         }}
       >
         {/* ================= VISITEUR ================= */}
@@ -1132,13 +1146,11 @@ function SubmittedGameCard({
           <strong
             style={{
               display: "block",
-              marginTop: 5,
+              marginTop: isMobile ? 6 : 5,
               color: "#f8fafc",
-              fontSize:
-                isMobile
-                  ? 12
-                  : 15,
-              lineHeight: 1.15,
+              fontSize: isMobile ? 14 : 15,
+              fontWeight: isMobile ? 900 : undefined,
+              lineHeight: isMobile ? "normal" : 1.15,
             }}
           >
             {game.away_team}
@@ -1147,15 +1159,12 @@ function SubmittedGameCard({
           <span
             style={{
               display: "block",
-              marginTop: 3,
+              marginTop: isMobile ? 4 : 3,
               color: "#94a3b8",
-              fontSize:
-                isMobile
-                  ? 9
-                  : 11,
+              fontSize: isMobile ? 10 : 11,
               fontWeight: 700,
               lineHeight: 1.2,
-              whiteSpace: preview ? "normal" : "nowrap",
+              whiteSpace: isMobile || preview ? "normal" : "nowrap",
             }}
           >
             {formatTeamRecord(
@@ -1169,9 +1178,8 @@ function SubmittedGameCard({
         <div
           style={{
             textAlign: "center",
-            minWidth: isMobile
-              ? (preview ? "clamp(24px, 100vw - 306px, 72px)" : 72)
-              : 110,
+            minWidth: isMobile ? mobileScoreWidth : 110,
+            paddingTop: isMobile ? 18 : 0,
           }}
         >
           {displayedScore ? (
@@ -1241,7 +1249,7 @@ function SubmittedGameCard({
             <strong
               style={{
                 color: "#64748b",
-                fontSize: 22,
+                fontSize: isMobile ? 20 : 22,
               }}
             >
               @
@@ -1277,13 +1285,11 @@ function SubmittedGameCard({
           <strong
             style={{
               display: "block",
-              marginTop: 5,
+              marginTop: isMobile ? 6 : 5,
               color: "#f8fafc",
-              fontSize:
-                isMobile
-                  ? 12
-                  : 15,
-              lineHeight: 1.15,
+              fontSize: isMobile ? 14 : 15,
+              fontWeight: isMobile ? 900 : undefined,
+              lineHeight: isMobile ? "normal" : 1.15,
             }}
           >
             {game.home_team}
@@ -1292,15 +1298,12 @@ function SubmittedGameCard({
           <span
             style={{
               display: "block",
-              marginTop: 3,
+              marginTop: isMobile ? 4 : 3,
               color: "#94a3b8",
-              fontSize:
-                isMobile
-                  ? 9
-                  : 11,
+              fontSize: isMobile ? 10 : 11,
               fontWeight: 700,
               lineHeight: 1.2,
-              whiteSpace: preview ? "normal" : "nowrap",
+              whiteSpace: isMobile || preview ? "normal" : "nowrap",
             }}
           >
             {formatTeamRecord(
@@ -1507,9 +1510,9 @@ marginTop:
 function PersonalGames({ games, savedPicks, liveGames, currentWeek, gameAccent,
   getTeamLogo, formatTeamRecord, isMobile, isDesktop, preview = false }) {
   return (
-    <section className="card" data-seasonal-group="games">
+    <section className={isMobile ? undefined : "card"} data-seasonal-group={isMobile ? undefined : "games"}>
       {!preview && (
-        <h2 style={{ marginTop: 0, color: "#22c55e", marginBottom: isDesktop ? 20 : undefined }}>
+        <h2 style={{ marginTop: 0, color: "#22c55e", marginBottom: isMobile ? 24 : isDesktop ? 20 : undefined }}>
           Tes choix de matchs ✅
         </h2>
       )}
@@ -1517,13 +1520,7 @@ function PersonalGames({ games, savedPicks, liveGames, currentWeek, gameAccent,
         gap: isDesktop ? 18 : 0 }}>
         {games.map((game, index) => (
           <div key={game.id} data-seasonal-accent={gameAccent(game, index)}
-            style={{
-              minWidth: 0, padding: isDesktop ? "0 18px" : 0,
-              borderRadius: isDesktop ? 18 : 0,
-              background: isDesktop ? "rgba(15,23,42,0.48)" : "transparent",
-              border: isDesktop ? "1px solid rgba(148,163,184,0.13)" : "none",
-              overflow: "hidden",
-            }}>
+            {...gameCardProps(isMobile, isDesktop)}>
             <SubmittedGameCard game={game} preview={preview}
               pick={savedPicks?.[game.id]} liveGame={liveGames?.[game.id] || null}
               getTeamLogo={getTeamLogo} formatTeamRecord={formatTeamRecord}
@@ -5423,14 +5420,12 @@ function WeekScreen({ user, settings, supabase }) {
       {/* ================= MATCHS À CHOISIR ================= */}
 
       {gamesToPick.length > 0 && (
-        <section className="card" data-seasonal-group="games">
+        <section className={isMobile ? undefined : "card"} data-seasonal-group={isMobile ? undefined : "games"}>
           <h2
             style={{
               color: "#22c55e",
               marginTop: 0,
-              marginBottom: isDesktop
-                ? 20
-                : undefined,
+              marginBottom: isMobile ? 24 : isDesktop ? 20 : undefined,
             }}
           >
             2. Choisis les matchs
@@ -5464,29 +5459,7 @@ function WeekScreen({ user, settings, supabase }) {
                 <div
                   key={game.id}
                   data-seasonal-accent={gameAccent(game, index)}
-                  style={{
-                    padding: isDesktop
-                      ? 18
-                      : "24px 0",
-
-                    borderRadius: isDesktop
-                      ? 18
-                      : 0,
-
-                    background: isDesktop
-                      ? "rgba(15,23,42,0.48)"
-                      : "transparent",
-
-                    border: isDesktop
-                      ? "1px solid rgba(148,163,184,0.13)"
-                      : "none",
-
-                    borderBottom: isDesktop
-                      ? undefined
-                      : "1px solid rgba(148,163,184,0.12)",
-
-                    minWidth: 0,
-                  }}
+                  {...gameCardProps(isMobile, isDesktop, true)}
                 >
                   {/* ================= DATE ================= */}
 
@@ -5502,16 +5475,12 @@ function WeekScreen({ user, settings, supabase }) {
 
                       gridTemplateColumns:
                         isMobile
-                          ? "minmax(0,1fr) 32px minmax(0,1fr)"
+                          ? "minmax(0,1fr) auto minmax(0,1fr)"
                           : "minmax(0,1fr) 48px minmax(0,1fr)",
 
-                      alignItems: "center",
-
-                      gap: isMobile
-                        ? 6
-                        : 10,
-
-                      marginTop: 16,
+                      alignItems: isMobile ? "start" : "center",
+                      gap: isMobile ? 8 : 10,
+                      marginTop: isMobile ? 18 : 16,
                     }}
                   >
                     {/* ================= VISITEUR ================= */}
@@ -5602,25 +5571,19 @@ function WeekScreen({ user, settings, supabase }) {
 
                       <strong
                         style={{
-                          marginTop:
-                            5,
+                          marginTop: isMobile ? 6 : 5,
 
                           color:
                             "#f8fafc",
 
-                          fontSize:
-                            isMobile
-                              ? 12
-                              : 14,
-
-                          lineHeight:
-                            1.1,
+                          fontSize: 14,
+                          fontWeight: isMobile ? 900 : undefined,
+                          lineHeight: isMobile ? "normal" : 1.1,
 
                           textAlign:
                             "center",
 
-                          whiteSpace:
-                            "nowrap",
+                          whiteSpace: isMobile ? "normal" : "nowrap",
                         }}
                       >
                         {
@@ -5630,8 +5593,7 @@ function WeekScreen({ user, settings, supabase }) {
 
                       <span
                         style={{
-                          marginTop:
-                            3,
+                          marginTop: isMobile ? 4 : 3,
 
                           color:
                             "#94a3b8",
@@ -5641,8 +5603,7 @@ function WeekScreen({ user, settings, supabase }) {
                               ? 10
                               : 11,
 
-                          lineHeight:
-                            1.15,
+                          lineHeight: isMobile ? 1.2 : 1.15,
 
                           fontWeight:
                             700,
@@ -5650,8 +5611,7 @@ function WeekScreen({ user, settings, supabase }) {
                           textAlign:
                             "center",
 
-                          whiteSpace:
-                            "nowrap",
+                          whiteSpace: isMobile ? "normal" : "nowrap",
                         }}
                       >
                         {formatTeamRecord(
@@ -5667,16 +5627,11 @@ function WeekScreen({ user, settings, supabase }) {
                         textAlign:
                           "center",
 
-                        fontSize:
-                          isMobile
-                            ? 22
-                            : 28,
-
-                        fontWeight:
-                          900,
-
-                        color:
-                          "#ffffff",
+                        minWidth: isMobile ? mobileScoreWidth : undefined,
+                        paddingTop: isMobile ? 18 : 0,
+                        fontSize: isMobile ? 20 : 28,
+                        fontWeight: 900,
+                        color: isMobile ? "#64748b" : "#ffffff",
                       }}
                     >
                       @
@@ -5770,25 +5725,19 @@ function WeekScreen({ user, settings, supabase }) {
 
                       <strong
                         style={{
-                          marginTop:
-                            5,
+                          marginTop: isMobile ? 6 : 5,
 
                           color:
                             "#f8fafc",
 
-                          fontSize:
-                            isMobile
-                              ? 12
-                              : 14,
-
-                          lineHeight:
-                            1.1,
+                          fontSize: 14,
+                          fontWeight: isMobile ? 900 : undefined,
+                          lineHeight: isMobile ? "normal" : 1.1,
 
                           textAlign:
                             "center",
 
-                          whiteSpace:
-                            "nowrap",
+                          whiteSpace: isMobile ? "normal" : "nowrap",
                         }}
                       >
                         {
@@ -5798,8 +5747,7 @@ function WeekScreen({ user, settings, supabase }) {
 
                       <span
                         style={{
-                          marginTop:
-                            3,
+                          marginTop: isMobile ? 4 : 3,
 
                           color:
                             "#94a3b8",
@@ -5809,8 +5757,7 @@ function WeekScreen({ user, settings, supabase }) {
                               ? 10
                               : 11,
 
-                          lineHeight:
-                            1.15,
+                          lineHeight: isMobile ? 1.2 : 1.15,
 
                           fontWeight:
                             700,
@@ -5818,8 +5765,7 @@ function WeekScreen({ user, settings, supabase }) {
                           textAlign:
                             "center",
 
-                          whiteSpace:
-                            "nowrap",
+                          whiteSpace: isMobile ? "normal" : "nowrap",
                         }}
                       >
                         {formatTeamRecord(
