@@ -1,15 +1,15 @@
 "use client";
 import {regularPickResult,REGULAR_TIE_NOTE} from "../../lib/seasons/regularResults.mjs";
 import {confirmLegacyRegularResults} from "../../lib/seasons/regularResultEvidence.mjs";
-import {regularClient} from "../../lib/seasons/regularClient.mjs";
+import RegularWeekAccess from "../components/regular-weeks/RegularWeekAccess";
 import {loadRegularOrder,remainingSelectionOrder,assertRegularTurn} from "../../lib/seasons/selectionOrder.mjs";
 import {createLiveFinalSignal,isFinalEspnCompetition} from "../../lib/regular-admin/liveFinalSignal.mjs";
-const supabase=regularClient(rawSupabase);
 
 import { useEffect, useMemo, useState } from "react";
 import { supabase as rawSupabase } from "../../lib/supabase";
 import PersonalSelectionTime from "./PersonalSelectionTime";
 import { QbName, isUncertain, useQbUncertainty } from "./QbUncertainty";
+import { FutureSchedule, WeekNavigator } from "../components/regular-weeks/WeekBrowser";
 import BottomNav from "../components/BottomNav";
 import useSeasonalTheme from "../components/seasonal/useSeasonalTheme";
 import HistoryBadge from "../components/HistoryBadge";
@@ -34,7 +34,7 @@ function normalizeName(value = "") {
     .trim();
 }
 
-function readStartingQbs() {
+function readStartingQbs(supabase) {
   return supabase.from("qbs").select("*").eq("active", true).eq("is_active_starter", true).order("name");
 }
 
@@ -87,13 +87,15 @@ function TeamLogo({
   onClick,
   size = 78,
   plain = false,
+  readOnly = false,
 }) {
+  const Wrapper = readOnly ? "span" : "button";
   const [error, setError] = useState(false);
 
   return (
-    <button
-      type="button"
-      onClick={onClick}
+    <Wrapper
+      type={readOnly ? undefined : "button"}
+      onClick={readOnly ? undefined : onClick}
       style={{
         width: plain ? "auto" : size,
         height: plain ? "auto" : size,
@@ -140,7 +142,7 @@ function TeamLogo({
           {name?.slice(0, 2)}
         </span>
       )}
-    </button>
+    </Wrapper>
   );
 }
 
@@ -171,11 +173,13 @@ function formatGameDate(dateString) {
 
 function GameTimeBar({
   gameDate,
+  slot,
   isLive = false,
   isEspnFinal = false,
   hasOfficialScore = false,
 }) {
-  const fullDate = formatGameDate(gameDate);
+  const fullDate = slot === undefined ? formatGameDate(gameDate)
+    : slot ? `${slot.day.toUpperCase()} · ${slot.time}` : "HORAIRE À CONFIRMER";
   const dayOnly = fullDate.split(" · ")[0];
 
   let content;
@@ -917,6 +921,7 @@ function SelectionOrderBar({
 
 function SubmittedGameCard({
   game,
+  preview = false,
   pick,
   liveGame,
   getTeamLogo,
@@ -1073,6 +1078,7 @@ function SubmittedGameCard({
 
       <GameTimeBar
         gameDate={game.game_date}
+        slot={preview ? game.slot : undefined}
         isLive={isLive}
         isEspnFinal={
           isEspnFinal
@@ -1087,10 +1093,9 @@ function SubmittedGameCard({
       <div
         style={{
           display: "grid",
-       gridTemplateColumns:
-  isMobile || isDesktop
-    ? "minmax(0,1fr) auto minmax(0,1fr)"
-    : "minmax(0,1fr) 130px minmax(0,1fr) minmax(210px,0.9fr)",
+          gridTemplateColumns: preview || isMobile || isDesktop
+            ? "minmax(0,1fr) auto minmax(0,1fr)"
+            : "minmax(0,1fr) 130px minmax(0,1fr) minmax(210px,0.9fr)",
           gap: isMobile
             ? 8
             : 18,
@@ -1120,6 +1125,7 @@ function SubmittedGameCard({
       name={game.away_team}
       size={isMobile ? 62 : 82}
       plain={true}
+      readOnly={preview}
     />
   </div>
 
@@ -1149,7 +1155,7 @@ function SubmittedGameCard({
                   : 11,
               fontWeight: 700,
               lineHeight: 1.2,
-              whiteSpace: "nowrap",
+              whiteSpace: preview ? "normal" : "nowrap",
             }}
           >
             {formatTeamRecord(
@@ -1163,10 +1169,9 @@ function SubmittedGameCard({
         <div
           style={{
             textAlign: "center",
-            minWidth:
-              isMobile
-                ? 72
-                : 110,
+            minWidth: isMobile
+              ? (preview ? "clamp(24px, 100vw - 306px, 72px)" : 72)
+              : 110,
           }}
         >
           {displayedScore ? (
@@ -1266,6 +1271,7 @@ function SubmittedGameCard({
       name={game.home_team}
       size={isMobile ? 62 : 82}
       plain={true}
+      readOnly={preview}
     />
   </div>
           <strong
@@ -1294,7 +1300,7 @@ function SubmittedGameCard({
                   : 11,
               fontWeight: 700,
               lineHeight: 1.2,
-              whiteSpace: "nowrap",
+              whiteSpace: preview ? "normal" : "nowrap",
             }}
           >
             {formatTeamRecord(
@@ -1305,7 +1311,7 @@ function SubmittedGameCard({
 
         {/* ================= TON CHOIX ================= */}
 
-        <div
+        {!preview && <div
           style={{
            gridColumn:
   isMobile || isDesktop
@@ -1492,9 +1498,45 @@ marginTop:
               )}
             </div>
           )}
-        </div>
+        </div>}
       </div>
     </div>
+  );
+}
+
+function PersonalGames({ games, savedPicks, liveGames, currentWeek, gameAccent,
+  getTeamLogo, formatTeamRecord, isMobile, isDesktop, preview = false }) {
+  return (
+    <section className="card" data-seasonal-group="games">
+      {!preview && (
+        <h2 style={{ marginTop: 0, color: "#22c55e", marginBottom: isDesktop ? 20 : undefined }}>
+          Tes choix de matchs ✅
+        </h2>
+      )}
+      <div style={{ display: "grid", gridTemplateColumns: isDesktop ? "repeat(2, minmax(0, 1fr))" : "1fr",
+        gap: isDesktop ? 18 : 0 }}>
+        {games.map((game, index) => (
+          <div key={game.id} data-seasonal-accent={gameAccent(game, index)}
+            style={{
+              minWidth: 0, padding: isDesktop ? "0 18px" : 0,
+              borderRadius: isDesktop ? 18 : 0,
+              background: isDesktop ? "rgba(15,23,42,0.48)" : "transparent",
+              border: isDesktop ? "1px solid rgba(148,163,184,0.13)" : "none",
+              overflow: "hidden",
+            }}>
+            <SubmittedGameCard game={game} preview={preview}
+              pick={savedPicks?.[game.id]} liveGame={liveGames?.[game.id] || null}
+              getTeamLogo={getTeamLogo} formatTeamRecord={formatTeamRecord}
+              isMobile={isMobile} isDesktop={isDesktop} />
+          </div>
+        ))}
+      </div>
+      {!preview && (
+        <p style={{ marginBottom: 0, marginTop: isDesktop ? 18 : undefined, color: "#94a3b8" }}>
+          🔒 Choix soumis pour la semaine {currentWeek}.
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -1503,17 +1545,14 @@ marginTop:
    ========================================================= */
 
 export default function Matchs() {
-  const [signalFinalGames] = useState(() => createLiveFinalSignal(rawSupabase.auth));
-  const [regularWritesPaused,setRegularWritesPaused]=useState(false);
-  const [
-    user,
-    setUser,
-  ] = useState(null);
+  return <RegularWeekAccess title="Mes choix ✅" screen={WeekScreen} />;
+}
 
-  const [
-    currentWeek,
-    setCurrentWeek,
-  ] = useState(null);
+function WeekScreen({ user, settings, supabase }) {
+  const currentWeek = settings.current_week;
+  const [signalFinalGames] = useState(() => createLiveFinalSignal(rawSupabase.auth));
+  const [regularWritesPaused,setRegularWritesPaused]=useState(settings.regular_writes_paused === true);
+  const [loadStatus, setLoadStatus] = useState("loading");
 
   /*
    * Matchs DU POOL seulement.
@@ -1558,7 +1597,11 @@ export default function Matchs() {
     qbMenuOpen,
     setQbMenuOpen,
   ] = useState(false);
-  const uncertainty = useQbUncertainty(supabase, user?.id, currentWeek, qbMenuOpen);
+  // Keep the active form and its draft bound to currentWeek throughout a preview.
+  const [previewWeek, setPreviewWeek] = useState(null);
+  const previewing = currentWeek != null && previewWeek > currentWeek;
+  const viewedWeek = previewing ? previewWeek : currentWeek;
+  const uncertainty = useQbUncertainty(supabase, previewing ? null : user?.id, currentWeek, qbMenuOpen);
 
   const [
     existingQbPick,
@@ -1618,7 +1661,7 @@ export default function Matchs() {
     setLiveGames,
   ] = useState({});
 
-  const {theme, pageClassName, gameAccent} = useSeasonalTheme(games, {activeWeek: currentWeek});
+  const {theme, pageClassName, gameAccent} = useSeasonalTheme(games, {activeWeek: currentWeek, viewedWeek});
 
     /* =========================================================
      RESPONSIVE
@@ -1657,34 +1700,7 @@ export default function Matchs() {
      ========================================================= */
 
   async function loadData() {
-    const {
-      data: sessionData,
-    } =
-      await supabase.auth.getSession();
-
-    const currentUser =
-      sessionData.session?.user ??
-      null;
-
-    setUser(currentUser);
-
-    /* ================= SEMAINE ================= */
-
-    const {
-      data: settingsData,
-    } =
-      await supabase
-        .from("settings")
-        .select("*")
-        .single();
-
-    const week =
-      Number(
-        settingsData?.current_week
-      ) || 1;
-
-    setCurrentWeek(week);
-    setRegularWritesPaused(settingsData?.regular_writes_paused===true);
+    const week = currentWeek;
 
     /* ================= ÉQUIPES ================= */
 
@@ -1721,12 +1737,7 @@ export default function Matchs() {
           }
         );
 
-    if (allWeekGamesError) {
-      console.error(
-        "Erreur chargement horaire NFL :",
-        allWeekGamesError.message
-      );
-    }
+    if (allWeekGamesError) throw allWeekGamesError;
 
     const weekSchedule = await confirmLegacyRegularResults(allWeekGamesData || [],teamsData || [],{
       season: await supabase.regularSeason?.(),
@@ -1754,15 +1765,11 @@ export default function Matchs() {
 
     /* ================= QB ACTIFS ================= */
 
-    const { data: qbsData } = await readStartingQbs();
+    const { data: qbsData } = await readStartingQbs(supabase);
 
     setQbs(
       qbsData || []
     );
-
-    if (!currentUser) {
-      return;
-    }
 
     /* =========================================================
        ORDRE DE SÉLECTION QB
@@ -1841,7 +1848,7 @@ export default function Matchs() {
         .select("*")
         .eq(
           "user_id",
-          currentUser.id
+          user.id
         );
 
     if (picksError) {
@@ -1894,7 +1901,7 @@ export default function Matchs() {
         `)
         .eq(
           "user_id",
-          currentUser.id
+          user.id
         )
         .eq(
           "week",
@@ -2194,7 +2201,7 @@ export default function Matchs() {
         `)
         .eq(
           "user_id",
-          currentUser.id
+          user.id
         )
         .lt(
           "week",
@@ -2299,17 +2306,26 @@ export default function Matchs() {
 
     setQbMenuContext({ playingTeams, takenQbIds, previousQbPicks, previousRatings });
   }
-     useEffect(() => {
-    loadData();
+  async function refreshData() {
+    try {
+      await loadData();
+      setLoadStatus("ready");
+    } catch {
+      setLoadStatus("error");
+    }
+  }
+
+  useEffect(() => {
+    refreshData();
   }, []);
 
   useEffect(() => {
-    if (!user?.id || currentWeek == null || existingQbPick) return;
+    if (previewing || !user?.id || currentWeek == null || existingQbPick) return;
     let cancelled = false;
     let version = 0;
     async function refreshQbCatalog() {
       const request = ++version;
-      const { data, error } = await readStartingQbs();
+      const { data, error } = await readStartingQbs(supabase);
       if (cancelled || request !== version || error || !data) return;
       setQbs(data);
       setSelectedQb(previous => previous && data.some(qb => qb.id === previous.id
@@ -2327,7 +2343,7 @@ export default function Matchs() {
       if (fallback != null) window.clearInterval(fallback);
       rawSupabase.removeChannel(channel);
     };
-  }, [user?.id, currentWeek, Boolean(existingQbPick), qbMenuOpen]);
+  }, [user?.id, currentWeek, Boolean(existingQbPick), qbMenuOpen, previewing]);
 
      /* =========================================================
      ESPN TEMPORAIRE — LIVE + POST
@@ -2343,6 +2359,7 @@ export default function Matchs() {
      * n'est pas admissible au pool.
      */
     if (
+      previewing ||
       currentWeek == null ||
       allWeekGames.length === 0
     ) {
@@ -2532,6 +2549,7 @@ export default function Matchs() {
   }, [
     allWeekGames,
     currentWeek,
+    previewing,
     signalFinalGames,
   ]);
 
@@ -2904,6 +2922,7 @@ export default function Matchs() {
 
   const submitEverything =
     async () => {
+      if (previewing || currentWeek == null) return;
       if (!user) {
         setMessage(
           "Connecte-toi avant de soumettre."
@@ -3179,7 +3198,7 @@ export default function Matchs() {
         "Choix soumis ✅"
       );
 
-      await loadData();
+      await refreshData();
     };
 
   const gamesToPick =
@@ -3222,11 +3241,32 @@ export default function Matchs() {
     >
       <section className="header-card">
         <h1>Mes choix ✅</h1>
-
-        <p>
-          Semaine {currentWeek || "..."}
-        </p>
       </section>
+
+      <WeekNavigator client={supabase} currentWeek={currentWeek} viewedWeek={viewedWeek}
+        onChange={week => {
+          setQbMenuOpen(false);
+          setPreviewWeek(week > currentWeek ? week : null);
+        }}
+      />
+
+      {previewing ? (
+        <FutureSchedule key={viewedWeek} client={supabase} currentWeek={currentWeek}
+          week={viewedWeek}>
+          {games => <PersonalGames games={games} preview gameAccent={gameAccent}
+            getTeamLogo={getTeamLogo} formatTeamRecord={formatTeamRecord}
+            isMobile={isMobile} isDesktop={isDesktop} />}
+        </FutureSchedule>
+      ) : loadStatus !== "ready" ? (
+        <section className="card" role="status">
+          {loadStatus === "loading" ? "Chargement des choix…" :
+            <button type="button" className="button-secondary" onClick={() => {
+              setLoadStatus("loading");
+              refreshData();
+            }}>Choix indisponibles · Réessayer</button>}
+        </section>
+      ) : (
+        <>
 
       {regularWritesPaused && <section className="card" role="status"><h2>Maintenance en cours</h2><p>Les soumissions sont temporairement indisponibles. Réessaie dans quelques minutes.</p></section>}
 
@@ -5956,100 +5996,11 @@ export default function Matchs() {
       {/* ================= MATCHS SOUMIS ================= */}
 
       {submittedGames.length > 0 && (
-        <section className="card" data-seasonal-group="games">
-          <h2
-            style={{
-              marginTop: 0,
-              color: "#22c55e",
-              marginBottom: isDesktop
-                ? 20
-                : undefined,
-            }}
-          >
-            Tes choix de matchs ✅
-          </h2>
-
-          <div
-            style={{
-              display: "grid",
-
-              gridTemplateColumns:
-                isDesktop
-                  ? "repeat(2, minmax(0, 1fr))"
-                  : "1fr",
-
-              gap: isDesktop
-                ? 18
-                : 0,
-            }}
-          >
-            {submittedGames.map((game, index) => (
-              <div
-                key={game.id}
-                data-seasonal-accent={gameAccent(game, index)}
-                style={{
-                  minWidth: 0,
-
-                  padding: isDesktop
-                    ? "0 18px"
-                    : 0,
-
-                  borderRadius: isDesktop
-                    ? 18
-                    : 0,
-
-                  background: isDesktop
-                    ? "rgba(15,23,42,0.48)"
-                    : "transparent",
-
-                  border: isDesktop
-                    ? "1px solid rgba(148,163,184,0.13)"
-                    : "none",
-
-                  overflow:
-                    "hidden",
-                }}
-              >
-                <SubmittedGameCard
-                  game={game}
-                  pick={
-                    savedPicks[
-                      game.id
-                    ]
-                  }
-                  liveGame={
-                    liveGames[
-                      game.id
-                    ] || null
-                  }
-                  getTeamLogo={
-                    getTeamLogo
-                  }
-                  formatTeamRecord={
-                    formatTeamRecord
-                  }
-                 isMobile={isMobile}
-isDesktop={isDesktop}
-                />
-              </div>
-            ))}
-          </div>
-
-          <p
-            style={{
-              marginBottom: 0,
-
-              marginTop: isDesktop
-                ? 18
-                : undefined,
-
-              color: "#94a3b8",
-            }}
-          >
-            🔒 Choix soumis pour la semaine{" "}
-            {currentWeek}.
-          </p>
-        </section>
+        <PersonalGames games={submittedGames} savedPicks={savedPicks} liveGames={liveGames}
+          gameAccent={gameAccent} getTeamLogo={getTeamLogo} formatTeamRecord={formatTeamRecord}
+          currentWeek={currentWeek} isMobile={isMobile} isDesktop={isDesktop} />
+      )}
+        </>
       )}
       <BottomNav />
     </main>
