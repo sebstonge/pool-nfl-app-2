@@ -1537,6 +1537,56 @@ function PersonalGames({ games, savedPicks, liveGames, currentWeek, gameAccent,
   );
 }
 
+function UsedQbHistory({ usedQbs, getTeamLogo, mobile = false }) {
+  return (
+    <div style={{
+      minWidth: 0,
+      marginTop: mobile ? 0 : 18,
+      paddingTop: 14,
+      borderTop: "1px solid rgba(148,163,184,0.12)",
+    }}>
+      <div style={{
+        color: "#94a3b8", fontSize: 11, fontWeight: 900,
+        letterSpacing: "0.5px", textTransform: "uppercase", marginBottom: 9,
+      }}>
+        QB déjà utilisés
+      </div>
+
+      {usedQbs.length > 0 ? (
+        <div style={{
+          display: mobile ? "grid" : "flex",
+          gridTemplateColumns: mobile ? "repeat(2, minmax(0, 1fr))" : undefined,
+          flexWrap: "wrap", gap: 8, alignItems: mobile ? "stretch" : "center",
+        }}>
+          {usedQbs.map(qb => (
+            <HistoryBadge
+              key={qb.historyKey}
+              details={qb.details}
+              label={`${qb.name}, semaine ${qb.week}`}
+              style={{
+                display: "inline-flex", alignItems: "center", gap: 7,
+                minHeight: mobile ? 44 : undefined,
+                padding: mobile ? "6px 8px" : "6px 10px",
+                borderRadius: 999,
+                background: "rgba(30,41,59,0.72)",
+                border: "1px solid rgba(148,163,184,0.13)",
+              }}
+            >
+              <img src={getTeamLogo(qb.team)} alt={qb.team}
+                style={{ width: 20, height: 20, objectFit: "contain", flexShrink: 0 }} />
+              <span style={{ color: "#cbd5e1", fontSize: 12, fontWeight: 800, overflowWrap: "anywhere" }}>
+                {qb.name}{qb.replaced ? " ↪" : ""}
+              </span>
+            </HistoryBadge>
+          ))}
+        </div>
+      ) : (
+        <span style={{ color: "#64748b", fontSize: 13 }}>Aucun cette saison</span>
+      )}
+    </div>
+  );
+}
+
 /* =========================================================
    PAGE
    ========================================================= */
@@ -4619,104 +4669,7 @@ function WeekScreen({ user, settings, supabase }) {
                     </div>
                   )}
 
-                  {/* =============================================
-                      QB DÉJÀ UTILISÉS
-                      ============================================= */}
-
-                  <div
-                    style={{
-                      marginTop: 18,
-                      paddingTop: 14,
-                      borderTop:
-                        "1px solid rgba(148,163,184,0.12)",
-                    }}
-                  >
-                    <div
-                      style={{
-                        color: "#94a3b8",
-                        fontSize: 11,
-                        fontWeight: 900,
-                        letterSpacing:
-                          "0.5px",
-                        textTransform:
-                          "uppercase",
-                        marginBottom: 9,
-                      }}
-                    >
-                      QB déjà utilisés
-                    </div>
-
-                    {usedQbs.length > 0 ? (
-                      <div
-                        style={{
-                          display: "flex",
-                          alignItems:
-                            "center",
-                          gap: 8,
-                          flexWrap: "wrap",
-                        }}
-                      >
-                        {usedQbs.map(
-                          (qb) => (
-                            <HistoryBadge
-                              key={qb.historyKey}
-                              details={qb.details}
-                              label={`${qb.name}, semaine ${qb.week}`}
-                              style={{
-                                display:
-                                  "inline-flex",
-                                alignItems:
-                                  "center",
-                                gap: 7,
-                                padding:
-                                  "6px 10px",
-                                borderRadius:
-                                  999,
-                                background:
-                                  "rgba(30,41,59,0.72)",
-                                border:
-                                  "1px solid rgba(148,163,184,0.13)",
-                              }}
-                            >
-                              <img
-                                src={getTeamLogo(
-                                  qb.team
-                                )}
-                                alt={qb.team}
-                                style={{
-                                  width: 20,
-                                  height: 20,
-                                  objectFit:
-                                    "contain",
-                                }}
-                              />
-
-                              <span
-                                style={{
-                                  color:
-                                    "#cbd5e1",
-                                  fontSize: 12,
-                                  fontWeight:
-                                    800,
-                                }}
-                              >
-                                {qb.name}{qb.replaced ? " ↪" : ""}
-                              </span>
-                            </HistoryBadge>
-                          )
-                        )}
-                      </div>
-                    ) : (
-                      <span
-                        style={{
-                          color: "#64748b",
-                          fontSize: 13,
-                        }}
-                      >
-                        Aucun cette saison
-                      </span>
-                    )}
-                  </div>
+                  <UsedQbHistory usedQbs={usedQbs} getTeamLogo={getTeamLogo} />
                 </div>
 
                 {/* ===============================================
@@ -5388,28 +5341,7 @@ function WeekScreen({ user, settings, supabase }) {
                 </div>
 
                 {isMobile && (
-                  <div
-                    style={{
-                      marginTop: 0,
-                      padding: 12,
-                      borderRadius: 18,
-                      background:
-                        "rgba(34,197,94,0.08)",
-                      border:
-                        "1px solid rgba(34,197,94,0.20)",
-                      color:
-                        "#cbd5e1",
-                      fontSize: 14,
-                      lineHeight: 1.45,
-                    }}
-                  >
-                    ✅ Seuls les QB actifs dont
-                    l'équipe joue cette semaine
-                    sont affichés. Un QB ne peut
-                    être choisi qu'une seule fois
-                    par semaine et ne peut pas être
-                    réutilisé.
-                  </div>
+                  <UsedQbHistory usedQbs={usedQbs} getTeamLogo={getTeamLogo} mobile />
                 )}
               </div>
             )}
