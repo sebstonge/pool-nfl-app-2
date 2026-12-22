@@ -135,3 +135,24 @@ test('regular surfaces share one detector; historical collective pages and playo
   assert.equal((personalSource.match(/data-seasonal-accent=\{gameAccent\(game, index\)\}/g)||[]).length,2);
   assert.match(collectiveSource,/seasonalAccent=\{gameAccent\(game, index\)\}/);
 });
+
+test('upcoming cards keep the usual team logos, standings and kickoff without any predictions', () => {
+  const game = { id: 'g', away_team: 'Texans', home_team: 'Eagles', game_date: '2026-12-25T01:15:00Z',
+    slot: { day: 'jeudi 24 décembre', time: '20 h 15' } };
+  const props = { game, getTeamLogo: name => '/' + name + '.png', formatTeamRecord: () => '10-4 • 1er NFC Est' };
+  for (const Card of [personal.SeasonalSubmittedGameSample, collective.SeasonalCollectiveGameSample]) {
+    for (const width of [390, 768, 1440]) {
+      const shared = { ...props, isMobile: width < 700, isDesktop: width >= 900 };
+      const render = extra => renderToStaticMarkup(React.createElement(Card, { ...shared, ...extra }));
+      const normal = render({ pick: { picked_team: 'Eagles', predicted_spread: 7 }, gamePicks: [] });
+      const preview = render({ preview: true });
+      const logos = html => html.match(/<img[^>]*>/g);
+      assert.equal(logos(preview).length, 2);
+      assert.deepEqual(logos(preview), logos(normal));
+      assert.equal(preview.split('10-4 • 1er NFC Est').length, 3);
+      assert.match(preview, /JEUDI 24 DÉCEMBRE · 20 h 15/);
+      assert.doesNotMatch(preview, /<button|<input|<select|Ton choix|Aucun choix soumis|Choix du pool|Résultat|FINAL/);
+      assert.match(render({ preview: true, game: { ...game, slot: null } }), /HORAIRE À CONFIRMER/);
+    }
+  }
+});

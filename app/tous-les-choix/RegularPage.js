@@ -235,12 +235,13 @@ function formatGameDate(dateString) {
 
 function GameTimeBar({
   gameDate,
+  slot,
   isLive,
   isEspnFinal,
   hasOfficialScore,
 }) {
-  const fullDate =
-    formatGameDate(gameDate);
+  const fullDate = slot === undefined ? formatGameDate(gameDate)
+    : slot ? `${slot.day.toUpperCase()} · ${slot.time}` : "HORAIRE À CONFIRMER";
 
   const dayOnly =
     fullDate.split(" · ")[0];
@@ -1565,7 +1566,8 @@ function PickRow({
 
 function GamePicksCard({
   game,
-  gamePicks,
+  preview = false,
+  gamePicks = [],
   players,
   getTeamLogo,
   formatTeamRecord,
@@ -1725,13 +1727,12 @@ function GamePicksCard({
       }}
     >
       <GameTimeBar
-  gameDate={game.game_date}
-  isLive={isLive}
-  isEspnFinal={
-    liveGame?.status?.state === "post"
-  }
-  hasOfficialScore={hasOfficialScore}
-/>
+        gameDate={game.game_date}
+        slot={preview ? game.slot : undefined}
+        isLive={isLive}
+        isEspnFinal={liveGame?.status?.state === "post"}
+        hasOfficialScore={hasOfficialScore}
+      />
       {result.status === "tie" && (
         <p style={{margin: "5px 0 0", color: "#fcd34d", fontSize: 11, lineHeight: 1.4}}>
           {REGULAR_TIE_NOTE}
@@ -1819,7 +1820,7 @@ function GamePicksCard({
         : 12,
     fontWeight: 700,
     lineHeight: 1.2,
-    whiteSpace: "nowrap",
+    whiteSpace: preview ? "normal" : "nowrap",
   }}
 >
   {formatTeamRecord(
@@ -1853,12 +1854,9 @@ function GamePicksCard({
         <div
           style={{
             textAlign: "center",
-                       minWidth:
-              isMobile
-                ? 72
-                : isDesktop
-                ? 82
-                : 125,
+            minWidth: isMobile
+              ? (preview ? "clamp(24px, 100vw - 306px, 72px)" : 72)
+              : isDesktop ? 82 : 125,
             paddingTop:
               isDesktop
                 ? 12
@@ -1999,7 +1997,7 @@ function GamePicksCard({
         : 12,
     fontWeight: 700,
     lineHeight: 1.2,
-    whiteSpace: "nowrap",
+    whiteSpace: preview ? "normal" : "nowrap",
   }}
 >
   {formatTeamRecord(
@@ -2090,7 +2088,7 @@ function GamePicksCard({
         </div>
       )}
 
-      {sortedPicks.length ===
+      {!preview && sortedPicks.length ===
         0 && (
         <div
           style={{
@@ -2241,6 +2239,23 @@ function GamePicksCard({
           </div>
                 )}
     </section>
+  );
+}
+
+function CollectiveGames({ games, picks, players, qbPicks, qbRatings, liveGames, gameAccent,
+  getTeamLogo, formatTeamRecord, isMobile, isDesktop, preview = false }) {
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: isDesktop ? "repeat(2, minmax(0, 1fr))" : "1fr",
+      gap: isDesktop ? 18 : 0, alignItems: "start" }}>
+      {games.map((game, index) => (
+        <GamePicksCard key={game.id} game={game} preview={preview}
+          seasonalAccent={gameAccent(game, index)}
+          gamePicks={picks?.filter(pick => pick.game_id === game.id)}
+          players={players} getTeamLogo={getTeamLogo} formatTeamRecord={formatTeamRecord}
+          isMobile={isMobile} isDesktop={isDesktop} liveGame={liveGames?.[game.id] || null}
+          qbPicks={qbPicks} qbRatings={qbRatings} liveGames={liveGames} />
+      ))}
+    </div>
   );
 }
 
@@ -3177,7 +3192,11 @@ const [
 
       {previewing && (
         <FutureSchedule key={viewedWeek} client={supabase} currentWeek={currentWeek}
-          week={viewedWeek} getTeamLogo={getTeamLogo} />
+          week={viewedWeek}>
+          {games => <CollectiveGames games={games} preview gameAccent={gameAccent}
+            getTeamLogo={getTeamLogo} formatTeamRecord={formatTeamRecord}
+            isMobile={isMobile} isDesktop={isDesktop} />}
+        </FutureSchedule>
       )}
 
       {message && (
@@ -3256,71 +3275,10 @@ const [
               </p>
             </section>
           ) : (
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns:
-                  isDesktop
-                    ? "repeat(2, minmax(0, 1fr))"
-                    : "1fr",
-                gap:
-                  isDesktop
-                    ? 18
-                    : 0,
-                alignItems: "start",
-              }}
-            >
-              {weekGames.map(
-                (game, index) => {
-                  const gamePicks =
-                    picks.filter(
-                      (pick) =>
-                        pick.game_id ===
-                        game.id
-                    );
-
-                  return (
-                    <GamePicksCard
-                      key={game.id}
-                      game={game}
-                      seasonalAccent={gameAccent(game, index)}
-                      gamePicks={
-                        gamePicks
-                      }
-                      players={
-                        players
-                      }
-                      getTeamLogo={
-                        getTeamLogo
-                      }
-                      formatTeamRecord={
-                        formatTeamRecord
-                      }
-                      isMobile={
-                        isMobile
-                      }
-                      isDesktop={
-                        isDesktop
-                      }
-                      liveGame={
-                        liveGames[
-                          game.id
-                        ] || null
-                      }
-                      qbPicks={
-                        qbPicks
-                      }
-                      qbRatings={
-                        qbRatings
-                      }
-                      liveGames={
-                        liveGames
-                      }
-                    />
-                  );
-                }
-              )}
-            </div>
+            <CollectiveGames games={weekGames} picks={picks} players={players}
+              qbPicks={qbPicks} qbRatings={qbRatings} liveGames={liveGames}
+              gameAccent={gameAccent} getTeamLogo={getTeamLogo} formatTeamRecord={formatTeamRecord}
+              isMobile={isMobile} isDesktop={isDesktop} />
           )}
         </>
       )}

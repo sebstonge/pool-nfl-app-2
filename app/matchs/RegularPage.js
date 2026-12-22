@@ -87,13 +87,15 @@ function TeamLogo({
   onClick,
   size = 78,
   plain = false,
+  readOnly = false,
 }) {
+  const Wrapper = readOnly ? "span" : "button";
   const [error, setError] = useState(false);
 
   return (
-    <button
-      type="button"
-      onClick={onClick}
+    <Wrapper
+      type={readOnly ? undefined : "button"}
+      onClick={readOnly ? undefined : onClick}
       style={{
         width: plain ? "auto" : size,
         height: plain ? "auto" : size,
@@ -140,7 +142,7 @@ function TeamLogo({
           {name?.slice(0, 2)}
         </span>
       )}
-    </button>
+    </Wrapper>
   );
 }
 
@@ -171,11 +173,13 @@ function formatGameDate(dateString) {
 
 function GameTimeBar({
   gameDate,
+  slot,
   isLive = false,
   isEspnFinal = false,
   hasOfficialScore = false,
 }) {
-  const fullDate = formatGameDate(gameDate);
+  const fullDate = slot === undefined ? formatGameDate(gameDate)
+    : slot ? `${slot.day.toUpperCase()} · ${slot.time}` : "HORAIRE À CONFIRMER";
   const dayOnly = fullDate.split(" · ")[0];
 
   let content;
@@ -917,6 +921,7 @@ function SelectionOrderBar({
 
 function SubmittedGameCard({
   game,
+  preview = false,
   pick,
   liveGame,
   getTeamLogo,
@@ -1073,6 +1078,7 @@ function SubmittedGameCard({
 
       <GameTimeBar
         gameDate={game.game_date}
+        slot={preview ? game.slot : undefined}
         isLive={isLive}
         isEspnFinal={
           isEspnFinal
@@ -1087,10 +1093,9 @@ function SubmittedGameCard({
       <div
         style={{
           display: "grid",
-       gridTemplateColumns:
-  isMobile || isDesktop
-    ? "minmax(0,1fr) auto minmax(0,1fr)"
-    : "minmax(0,1fr) 130px minmax(0,1fr) minmax(210px,0.9fr)",
+          gridTemplateColumns: preview || isMobile || isDesktop
+            ? "minmax(0,1fr) auto minmax(0,1fr)"
+            : "minmax(0,1fr) 130px minmax(0,1fr) minmax(210px,0.9fr)",
           gap: isMobile
             ? 8
             : 18,
@@ -1120,6 +1125,7 @@ function SubmittedGameCard({
       name={game.away_team}
       size={isMobile ? 62 : 82}
       plain={true}
+      readOnly={preview}
     />
   </div>
 
@@ -1149,7 +1155,7 @@ function SubmittedGameCard({
                   : 11,
               fontWeight: 700,
               lineHeight: 1.2,
-              whiteSpace: "nowrap",
+              whiteSpace: preview ? "normal" : "nowrap",
             }}
           >
             {formatTeamRecord(
@@ -1163,10 +1169,9 @@ function SubmittedGameCard({
         <div
           style={{
             textAlign: "center",
-            minWidth:
-              isMobile
-                ? 72
-                : 110,
+            minWidth: isMobile
+              ? (preview ? "clamp(24px, 100vw - 306px, 72px)" : 72)
+              : 110,
           }}
         >
           {displayedScore ? (
@@ -1266,6 +1271,7 @@ function SubmittedGameCard({
       name={game.home_team}
       size={isMobile ? 62 : 82}
       plain={true}
+      readOnly={preview}
     />
   </div>
           <strong
@@ -1294,7 +1300,7 @@ function SubmittedGameCard({
                   : 11,
               fontWeight: 700,
               lineHeight: 1.2,
-              whiteSpace: "nowrap",
+              whiteSpace: preview ? "normal" : "nowrap",
             }}
           >
             {formatTeamRecord(
@@ -1305,7 +1311,7 @@ function SubmittedGameCard({
 
         {/* ================= TON CHOIX ================= */}
 
-        <div
+        {!preview && <div
           style={{
            gridColumn:
   isMobile || isDesktop
@@ -1492,9 +1498,43 @@ marginTop:
               )}
             </div>
           )}
-        </div>
+        </div>}
       </div>
     </div>
+  );
+}
+
+function PersonalGames({ games, savedPicks, liveGames, currentWeek, gameAccent,
+  getTeamLogo, formatTeamRecord, isMobile, isDesktop, preview = false }) {
+  return (
+    <section className="card" data-seasonal-group="games">
+      <h2 style={{ marginTop: 0, color: "#22c55e", marginBottom: isDesktop ? 20 : undefined }}>
+        {preview ? `${games.length} ${games.length === 1 ? "match admissible" : "matchs admissibles"}` : "Tes choix de matchs ✅"}
+      </h2>
+      <div style={{ display: "grid", gridTemplateColumns: isDesktop ? "repeat(2, minmax(0, 1fr))" : "1fr",
+        gap: isDesktop ? 18 : 0 }}>
+        {games.map((game, index) => (
+          <div key={game.id} data-seasonal-accent={gameAccent(game, index)}
+            style={{
+              minWidth: 0, padding: isDesktop ? "0 18px" : 0,
+              borderRadius: isDesktop ? 18 : 0,
+              background: isDesktop ? "rgba(15,23,42,0.48)" : "transparent",
+              border: isDesktop ? "1px solid rgba(148,163,184,0.13)" : "none",
+              overflow: "hidden",
+            }}>
+            <SubmittedGameCard game={game} preview={preview}
+              pick={savedPicks?.[game.id]} liveGame={liveGames?.[game.id] || null}
+              getTeamLogo={getTeamLogo} formatTeamRecord={formatTeamRecord}
+              isMobile={isMobile} isDesktop={isDesktop} />
+          </div>
+        ))}
+      </div>
+      {!preview && (
+        <p style={{ marginBottom: 0, marginTop: isDesktop ? 18 : undefined, color: "#94a3b8" }}>
+          🔒 Choix soumis pour la semaine {currentWeek}.
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -3210,7 +3250,11 @@ function WeekScreen({ user, settings, supabase }) {
 
       {previewing ? (
         <FutureSchedule key={viewedWeek} client={supabase} currentWeek={currentWeek}
-          week={viewedWeek} getTeamLogo={getTeamLogo} />
+          week={viewedWeek}>
+          {games => <PersonalGames games={games} preview gameAccent={gameAccent}
+            getTeamLogo={getTeamLogo} formatTeamRecord={formatTeamRecord}
+            isMobile={isMobile} isDesktop={isDesktop} />}
+        </FutureSchedule>
       ) : loadStatus !== "ready" ? (
         <section className="card" role="status">
           {loadStatus === "loading" ? "Chargement des choix…" :
@@ -5950,100 +5994,9 @@ function WeekScreen({ user, settings, supabase }) {
       {/* ================= MATCHS SOUMIS ================= */}
 
       {submittedGames.length > 0 && (
-        <section className="card" data-seasonal-group="games">
-          <h2
-            style={{
-              marginTop: 0,
-              color: "#22c55e",
-              marginBottom: isDesktop
-                ? 20
-                : undefined,
-            }}
-          >
-            Tes choix de matchs ✅
-          </h2>
-
-          <div
-            style={{
-              display: "grid",
-
-              gridTemplateColumns:
-                isDesktop
-                  ? "repeat(2, minmax(0, 1fr))"
-                  : "1fr",
-
-              gap: isDesktop
-                ? 18
-                : 0,
-            }}
-          >
-            {submittedGames.map((game, index) => (
-              <div
-                key={game.id}
-                data-seasonal-accent={gameAccent(game, index)}
-                style={{
-                  minWidth: 0,
-
-                  padding: isDesktop
-                    ? "0 18px"
-                    : 0,
-
-                  borderRadius: isDesktop
-                    ? 18
-                    : 0,
-
-                  background: isDesktop
-                    ? "rgba(15,23,42,0.48)"
-                    : "transparent",
-
-                  border: isDesktop
-                    ? "1px solid rgba(148,163,184,0.13)"
-                    : "none",
-
-                  overflow:
-                    "hidden",
-                }}
-              >
-                <SubmittedGameCard
-                  game={game}
-                  pick={
-                    savedPicks[
-                      game.id
-                    ]
-                  }
-                  liveGame={
-                    liveGames[
-                      game.id
-                    ] || null
-                  }
-                  getTeamLogo={
-                    getTeamLogo
-                  }
-                  formatTeamRecord={
-                    formatTeamRecord
-                  }
-                 isMobile={isMobile}
-isDesktop={isDesktop}
-                />
-              </div>
-            ))}
-          </div>
-
-          <p
-            style={{
-              marginBottom: 0,
-
-              marginTop: isDesktop
-                ? 18
-                : undefined,
-
-              color: "#94a3b8",
-            }}
-          >
-            🔒 Choix soumis pour la semaine{" "}
-            {currentWeek}.
-          </p>
-        </section>
+        <PersonalGames games={submittedGames} savedPicks={savedPicks} liveGames={liveGames}
+          gameAccent={gameAccent} getTeamLogo={getTeamLogo} formatTeamRecord={formatTeamRecord}
+          currentWeek={currentWeek} isMobile={isMobile} isDesktop={isDesktop} />
       )}
         </>
       )}

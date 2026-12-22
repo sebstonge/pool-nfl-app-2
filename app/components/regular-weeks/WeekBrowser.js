@@ -48,19 +48,8 @@ export function WeekNavigator({ client, currentWeek, viewedWeek, onChange, histo
   );
 }
 
-function Team({ name, getTeamLogo, home }) {
-  const logo = getTeamLogo(name);
-  return (
-    <div className={styles.team}>
-      {home && <strong>{name}</strong>}
-      {logo && <img alt="" src={logo} width="32" height="32" onError={e => { e.currentTarget.hidden = true; }} />}
-      {!home && <strong>{name}</strong>}
-    </div>
-  );
-}
-
 // Mounted with the week as its key. No pick, QB or participant data enters this view.
-export function FutureSchedule({ client, currentWeek, week, getTeamLogo }) {
+export function FutureSchedule({ client, currentWeek, week, children }) {
   const [schedule, setSchedule] = useState(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -80,27 +69,16 @@ export function FutureSchedule({ client, currentWeek, week, getTeamLogo }) {
   </section>;
 
   const { games, provisional } = schedule;
-  const count = games.length;
-  return (
-    <section className={`card ${styles.schedule}`} aria-label="Calendrier de la semaine">
-      <h2>{count ? `${count} match${count > 1 ? "s admissibles" : " admissible"}` :
-        provisional ? "Horaire à confirmer" : "Aucun match admissible pour le moment"}</h2>
-      <p>Les choix ouvriront quand la semaine {week} sera active.</p>
-      {count > 0 && <p>Heure de Toronto{provisional && " · D’autres matchs pourraient s’ajouter."}</p>}
-      {games.map((game, i) => (
-        <div key={game.id}>
-          {(i === 0 || game.slot?.day !== games[i - 1].slot?.day) &&
-            <h3>{game.slot?.day || "Horaire à confirmer"}</h3>}
-          <div className={styles.game}>
-            {game.slot && <time dateTime={game.game_date}>{game.slot.time}</time>}
-            <div className={styles.teams}>
-              <Team name={game.away_team} getTeamLogo={getTeamLogo} />
-              <span>@</span>
-              <Team name={game.home_team} home getTeamLogo={getTeamLogo} />
-            </div>
-          </div>
-        </div>
-      ))}
+  if (!games.length) return (
+    <section className="card" role="status">
+      {provisional ? "Horaire à confirmer" : "Aucun match admissible pour le moment"}
     </section>
+  );
+
+  return (
+    <>
+      {children(games)}
+      {provisional && <p>D’autres matchs pourraient s’ajouter.</p>}
+    </>
   );
 }
