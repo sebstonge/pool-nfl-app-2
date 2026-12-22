@@ -1508,9 +1508,11 @@ function PersonalGames({ games, savedPicks, liveGames, currentWeek, gameAccent,
   getTeamLogo, formatTeamRecord, isMobile, isDesktop, preview = false }) {
   return (
     <section className="card" data-seasonal-group="games">
-      <h2 style={{ marginTop: 0, color: "#22c55e", marginBottom: isDesktop ? 20 : undefined }}>
-        {preview ? `${games.length} ${games.length === 1 ? "match admissible" : "matchs admissibles"}` : "Tes choix de matchs ✅"}
-      </h2>
+      {!preview && (
+        <h2 style={{ marginTop: 0, color: "#22c55e", marginBottom: isDesktop ? 20 : undefined }}>
+          Tes choix de matchs ✅
+        </h2>
+      )}
       <div style={{ display: "grid", gridTemplateColumns: isDesktop ? "repeat(2, minmax(0, 1fr))" : "1fr",
         gap: isDesktop ? 18 : 0 }}>
         {games.map((game, index) => (

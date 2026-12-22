@@ -10,4 +10,25 @@
   font-size: 24px;
 }
 .controls button:disabled { cursor: default; color: #64748b; background: rgba(148,163,184,.05); }
+.returnButton {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 10px auto 0;
+  min-height: 44px;
+  max-width: 100%;
+  padding: 9px 18px;
+  border-radius: 999px;
+  border: 1px solid rgba(74, 222, 128, .36);
+  background: linear-gradient(180deg, rgba(34, 197, 94, .18), rgba(34, 197, 94, .08));
+  color: #86efac;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.returnButton svg { flex-shrink: 0; }
+.returnButton:hover { border-color: #4ade80; background: rgba(34, 197, 94, .22); }
+.returnButton:active { background: rgba(34, 197, 94, .3); }
+.returnButton:focus-visible { outline: 2px solid #86efac; outline-offset: 3px; }
 .link { display: block; margin: 4px auto 0; background: transparent; border: 0; font-size: 14px; }

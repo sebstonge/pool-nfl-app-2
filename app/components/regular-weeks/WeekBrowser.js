@@ -30,15 +30,19 @@ export function WeekNavigator({ client, currentWeek, viewedWeek, onChange, histo
           onClick={() => onChange(previous)}>‹</button>
         <div aria-live="polite" aria-atomic="true">
           <strong>Semaine {viewedWeek}</strong>
-          <span>{viewedWeek === currentWeek ? "Semaine active" :
-            viewedWeek > currentWeek ? "À venir · Lecture seule" : "Historique"}</span>
+          {viewedWeek === currentWeek && <span>Semaine active</span>}
+          {viewedWeek < currentWeek && <span>Historique</span>}
         </div>
         <button type="button" aria-label="Semaine suivante" disabled={!next}
           onClick={() => onChange(next)}>›</button>
       </div>
       {viewedWeek !== currentWeek && (
-        <button className={styles.link} type="button" onClick={() => onChange(currentWeek)}>
-          Retour à la semaine active ({currentWeek})
+        <button className={styles.returnButton} type="button" onClick={() => onChange(currentWeek)}>
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"
+            fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M9 4 4 9l5 5M4 9h11a5.5 5.5 0 0 1 0 11h-3" />
+          </svg>
+          Retour à la semaine active
         </button>
       )}
       {failed && <button className={styles.link} type="button" onClick={() => setAttempt(n => n + 1)}>
