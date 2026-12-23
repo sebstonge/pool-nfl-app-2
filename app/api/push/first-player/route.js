@@ -247,6 +247,7 @@ export async function POST(request) {
 
     const orderedPlayers = await loadRegularOrder(supabaseAdmin, week, players);
 
+    if (orderedPlayers.some(player=>player.turnPassed)) return Response.json({skipped:"order_in_progress"});
     const firstPlayer = orderedPlayers[0];
 
     if (!firstPlayer) {

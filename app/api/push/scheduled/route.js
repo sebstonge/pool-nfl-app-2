@@ -427,7 +427,7 @@ export async function GET(
             supabaseAdmin.from("qb_picks").select("user_id").eq("week",Number(event.week)),
           ]);
           if (picks.error) throw picks.error;
-          if (remainingSelectionOrder(order,picks.data||[])[0]?.id!==event.user_id) {
+          if (remainingSelectionOrder(order,picks.data||[]).find(p=>!p.turnPassed)?.id!==event.user_id) {
             results.push({id:event.id,eventKey:event.event_key,type:event.notification_type,status:"skipped",reason:"stale_qb_turn"});
             continue;
           }

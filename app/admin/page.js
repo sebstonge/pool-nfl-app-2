@@ -5,6 +5,7 @@ const supabase=regularClient(rawSupabase);
 import { useEffect, useRef, useState } from "react";
 import { supabase as rawSupabase } from "../../lib/supabase";
 import {loadSelectionStats as readSelectionStats,formatDuration} from "../../lib/seasons/selectionTime.mjs";
+import RegularTurnPass from "./components/RegularTurnPass";
 import NotificationLog from "./components/NotificationLog";
 import FullUpdateStatus from "./components/FullUpdateStatus";
 import BottomNav from "../components/BottomNav";
@@ -556,6 +557,10 @@ async function resetUserPassword() {
       <a href="/admin/qb-observation" className="button-secondary" style={{ display: "inline-block", marginBottom: 18 }}>
         Recommandations QB
       </a>
+      {settings?.phase === "regular" && !settings.regular_finalized_at && (
+        <RegularTurnPass key={`${settings.current_season}-${settings.current_week}`}
+          client={supabase} settings={settings} />
+      )}
       <FullUpdateStatus state={fullUpdateStatus} />
 
       {/* =====================================================
