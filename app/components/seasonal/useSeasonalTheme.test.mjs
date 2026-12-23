@@ -82,7 +82,7 @@ test('development URL preview decorates existing cards without changing their da
   assert.equal(h.listeners.size, 0);
 });
 
-test('disabled surface and historical weeks stay undecorated', () => {
+test('disabled surface stays plain and historical weeks use their own holiday', () => {
   const dev = harness('development', '?seasonalPreview=christmas');
   dev.render([thanksgiving], { enabled: false });
   dev.mount();
@@ -90,8 +90,8 @@ test('disabled surface and historical weeks stay undecorated', () => {
   assert.equal(disabled.pageClassName, '');
   assert.equal(disabled.gameAccent(ordinary, 0), null);
   const history = harness('production').render([thanksgiving], { activeWeek: 8, viewedWeek: 7, season: 2026 });
-  assert.equal(history.theme, null);
-  assert.equal(history.gameAccent(thanksgiving, 0), null);
+  assert.equal(history.theme, 'thanksgiving');
+  assert.equal(history.gameAccent(thanksgiving, 0), 'thanksgiving');
 });
 
 test('decoration is static, scoped and pointer-transparent with no functional style overrides', async () => {

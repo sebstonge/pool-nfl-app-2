@@ -4,13 +4,13 @@ La couche décorative concerne Accueil, Mes choix et Tous les choix. La base nav
 les dimensions, les contrôles, la navigation et les couleurs fonctionnelles restent
 inchangés. Aucun effet animé ni nouveau stockage n'est nécessaire.
 
-- Source : matchs `is_pool_eligible = true` de la saison/semaine régulière active.
+- Source : matchs `is_pool_eligible = true` de la semaine consultée dans la saison régulière active.
 - Calendrier : `America/Toronto`, comme l'éligibilité régulière.
 - Thanksgiving : quatrième jeudi de novembre de l'année du match.
 - Noël : ambiance si la semaine contient un match admissible le 24 ou le 25 décembre.
   Le 24 reçoit un accent sapin discret; le 25 reçoit un accent rouge profond/sapin.
   Les autres cartes gardent leur aspect normal.
-- Tous les choix : aucune décoration de calendrier lorsqu'on consulte une autre semaine.
+- Mes choix et Tous les choix reprennent le décor de chaque semaine passée en lecture seule. Les semaines futures restent neutres.
 - Accueil : petite lecture facultative du calendrier après connexion, limitée à
   `settings` et `games`. Un échec ne bloque jamais la page. Aucun RPC ni écriture.
 

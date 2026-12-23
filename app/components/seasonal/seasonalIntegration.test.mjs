@@ -126,8 +126,8 @@ test('regular surfaces share one detector; historical collective pages and playo
   const collectiveSource=await read('../../tous-les-choix/RegularPage.js');
   assert.match(homeSource,/useSeasonalTheme\(seasonalSchedule\?\.games,[\s\S]*?enabled: phase === 'regular'/);
   assert.match(homeSource,/if \(!user \|\| phase !== 'regular'\)/);
-  assert.match(personalSource,/useSeasonalTheme\(games, \{activeWeek: currentWeek, viewedWeek\}\)/);
-  assert.match(collectiveSource,/useSeasonalTheme\(weekGames, \{activeWeek: currentWeek, viewedWeek\}\)/);
+  assert.match(personalSource,/useSeasonalTheme\(displayedGames, \{activeWeek: currentWeek, viewedWeek, season: settings.current_season\}\)/);
+  assert.match(collectiveSource,/useSeasonalTheme\(weekGames, \{activeWeek: currentWeek, viewedWeek, season: settings.current_season\}\)/);
   for(const source of [homeSource,personalSource,collectiveSource]){
     assert.match(source,/data-seasonal-theme=\{theme \|\| undefined\}/);
     assert.ok(source.includes('className={`page${pageClassName ? ` ${pageClassName}` : ""}`}'));
@@ -155,4 +155,15 @@ test('upcoming cards keep the usual team logos, standings and kickoff without an
       assert.match(render({ preview: true, game: { ...game, slot: null } }), /HORAIRE À CONFIRMER/);
     }
   }
+});
+
+test('a past holiday game without a personal pick retains its result without inventing a choice', () => {
+  const game = {id: 'archived', away_team: 'Bills', home_team: 'Bears', game_date: '2026-11-26T18:00Z',
+    away_score: 21, home_score: 17, result_status: 'final'};
+  const html = renderToStaticMarkup(React.createElement(personal.SeasonalSubmittedGameSample, {
+    game, isMobile: true, getTeamLogo: name => '/' + name + '.png', formatTeamRecord: () => '',
+  }));
+  assert.match(html, /Aucun choix soumis/);
+  assert.match(html, /21 - 17/);
+  assert.doesNotMatch(html, /Ton choix|<input|<button/);
 });
