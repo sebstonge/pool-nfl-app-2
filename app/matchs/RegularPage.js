@@ -2,7 +2,7 @@
 import {regularPickResult,REGULAR_TIE_NOTE} from "../../lib/seasons/regularResults.mjs";
 import {confirmLegacyRegularResults} from "../../lib/seasons/regularResultEvidence.mjs";
 import RegularWeekAccess from "../components/regular-weeks/RegularWeekAccess";
-import {loadRegularOrder,remainingSelectionOrder,assertRegularTurn} from "../../lib/seasons/selectionOrder.mjs";
+import {loadRegularOrder,remainingSelectionOrder,assertRegularTurn,readTurnPasses,applyTurnPasses} from "../../lib/seasons/selectionOrder.mjs";
 import {createLiveFinalSignal,isFinalEspnCompetition} from "../../lib/regular-admin/liveFinalSignal.mjs";
 
 import { useEffect, useMemo, useState } from "react";
@@ -794,6 +794,11 @@ function SelectionOrderBar({
         >
           Ordre restant · Semaine {currentWeek}
         </p>
+        {players.some(p => p.id === currentUserId && p.turnPassed) && (
+          <p style={{color: "#fcd34d", fontSize: 14, marginBottom: 0}}>
+            Ton tour a été passé. Tu peux soumettre tes choix dès maintenant avec un QB encore libre.
+          </p>
+        )}
       </div>
 
       <div
@@ -807,7 +812,7 @@ function SelectionOrderBar({
         }}
       >
         {players.map((player, index) => {
-          const isNext = index === 0;
+          const isNext = index === 0 && !player.turnPassed;
           const isMe =
             player.id === currentUserId;
 
@@ -891,6 +896,11 @@ function SelectionOrderBar({
                   </span>
                 )}
 
+                {player.turnPassed && (
+                  <span style={{color: "#fbbf24", fontSize: 10, fontWeight: 900, padding: "4px 0"}}>
+                    TOUR PASSÉ
+                  </span>
+                )}
                 {isMe && (
                   <span
                     style={{
@@ -1630,6 +1640,7 @@ function WeekScreen({ user, settings, supabase }) {
     setQbs,
   ] = useState([]);
 
+  const [baseOrder, setBaseOrder] = useState(null);
   const [qbMenuContext, setQbMenuContext] = useState(null);
   const [selectedQb, setSelectedQb] = useState(null);
   const selectedQbId = selectedQb?.id ?? "";
@@ -1876,6 +1887,7 @@ function WeekScreen({ user, settings, supabase }) {
       if (playersError) throw playersError;
       if (orderQbError) throw orderQbError;
       const fullOrder = await loadRegularOrder(supabase, week, players);
+      setBaseOrder(fullOrder);
       setSelectionOrder(remainingSelectionOrder(fullOrder, currentWeekQbPicks || []));
     } catch (error) {
       setSelectionOrder([]);
@@ -2365,6 +2377,40 @@ function WeekScreen({ user, settings, supabase }) {
   useEffect(() => {
     refreshData();
   }, []);
+
+  // Reload only the queue and the occupied QB slots, never the player's draft.
+  useEffect(() => {
+    if (!baseOrder || previewing || !currentWeek) return;
+    let active = true;
+    let version = 0;
+    async function syncQueue() {
+      if (document.hidden) return;
+      const request = ++version;
+      try {
+        const [passes, picks] = await Promise.all([
+          readTurnPasses(supabase, currentWeek),
+          supabase.from("qb_picks").select("user_id,qb_id").eq("week", currentWeek),
+        ]);
+        if (!active || request !== version || picks.error || !picks.data) return;
+        setSelectionOrder(remainingSelectionOrder(applyTurnPasses(baseOrder, passes), picks.data));
+        if (existingQbPick) return;
+        const takenQbIds = new Set(picks.data.map(p => p.qb_id));
+        setQbMenuContext(old => old && ({...old, takenQbIds}));
+        setSelectedQb(old => old && takenQbIds.has(old.id) ? null : old);
+      } catch {
+        // A failed refresh never grants a turn. Submission checks again.
+      }
+    }
+    const timer = window.setInterval(syncQueue, 30000);
+    window.addEventListener("focus", syncQueue);
+    document.addEventListener("visibilitychange", syncQueue);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", syncQueue);
+      document.removeEventListener("visibilitychange", syncQueue);
+    };
+  }, [baseOrder, currentWeek, previewing, Boolean(existingQbPick), supabase]);
 
   useEffect(() => {
     if (previewing || !user?.id || currentWeek == null || existingQbPick) return;

@@ -228,7 +228,7 @@ export async function POST(
     const nextPlayer =
       fullOrder.find(
         (player) =>
-          !alreadyPickedIds.has(
+          !player.turnPassed && !alreadyPickedIds.has(
             player.id
           )
       );
@@ -241,9 +241,8 @@ export async function POST(
     ) {
       return Response.json({
         success: true,
-        completed: true,
-        message:
-          "Tous les joueurs ont soumis.",
+        completed: fullOrder.every(p=>alreadyPickedIds.has(p.id)),
+        message: "Aucun nouveau tour à annoncer.",
       });
     }
 

@@ -23,5 +23,10 @@ Historical selection-duration statistics use observed predecessors when a
 completed week's timestamps prove them. Incomplete histories retain calculated
 positions rather than promoting a later known submission to first place.
 
-No schema migration, order persistence, score/ranking rewrite, snapshot change,
-Playoffs rule, reminder activation or Production operation is required.
+Admin passes are stored in regular_qb_turn_passes for one season and week.
+The Admin confirms the displayed pair. The database rechecks both positions
+under lock before recording a pass. Deferred players can still submit a free
+QB alongside the head of the active queue. They do not consume a slot until
+they submit. Passes never change the order used to calculate future weeks.
+Reminders use the pass timestamp as the next player's start, even if the
+deferred player later submits. Apply the migration before deploying the app.
