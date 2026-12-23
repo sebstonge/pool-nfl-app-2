@@ -1149,7 +1149,7 @@ function SubmittedGameCard({
       name={game.away_team}
       size={isMobile ? 62 : 82}
       plain={true}
-      readOnly={preview}
+      readOnly
     />
   </div>
 
@@ -1289,7 +1289,7 @@ function SubmittedGameCard({
       name={game.home_team}
       size={isMobile ? 62 : 82}
       plain={true}
-      readOnly={preview}
+      readOnly
     />
   </div>
           <strong
@@ -1324,7 +1324,12 @@ function SubmittedGameCard({
 
         {/* ================= TON CHOIX ================= */}
 
-        {!preview && <div
+        {!preview && !pick && (
+          <p style={{ gridColumn: "1 / -1", color: "#94a3b8", textAlign: "center" }}>
+            Aucun choix soumis pour ce match.
+          </p>
+        )}
+        {!preview && pick && <div
           style={{
            gridColumn:
   isMobile || isDesktop
@@ -1538,7 +1543,7 @@ function PersonalGames({ games, savedPicks, liveGames, currentWeek, gameAccent,
           </div>
         ))}
       </div>
-      {!preview && (
+      {!preview && games.length > 0 && games.every(game => savedPicks?.[game.id]) && (
         <p style={{ marginBottom: 0, marginTop: isDesktop ? 18 : undefined, color: "#94a3b8" }}>
           🔒 Choix soumis pour la semaine {currentWeek}.
         </p>
@@ -1657,8 +1662,12 @@ function WeekScreen({ user, settings, supabase }) {
   ] = useState(false);
   // Keep the active form and its draft bound to currentWeek throughout a preview.
   const [previewWeek, setPreviewWeek] = useState(null);
-  const previewing = currentWeek != null && previewWeek > currentWeek;
-  const viewedWeek = previewing ? previewWeek : currentWeek;
+  const viewedWeek = previewWeek ?? currentWeek;
+  const previewing = viewedWeek !== currentWeek;
+  const historical = viewedWeek < currentWeek;
+  const [archive, setArchive] = useState(null);
+  const [archiveAttempt, setArchiveAttempt] = useState(0);
+  const [picksUnavailable, setPicksUnavailable] = useState(false);
   const uncertainty = useQbUncertainty(supabase, previewing ? null : user?.id, currentWeek, qbMenuOpen);
 
   const [
@@ -1719,7 +1728,31 @@ function WeekScreen({ user, settings, supabase }) {
     setLiveGames,
   ] = useState({});
 
-  const {theme, pageClassName, gameAccent} = useSeasonalTheme(games, {activeWeek: currentWeek, viewedWeek});
+  // The regular client already loaded this user's picks and QB history for
+  // the season. Keep historical scores separate from the active form.
+  useEffect(() => {
+    if (!historical || loadStatus !== "ready") return;
+    let cancelled = false;
+    async function loadArchive() {
+      const {data, error} = await supabase.from("games")
+        .select("id,week,season,season_type,away_team,home_team,away_score,home_score,result_status,game_date,external_game_id,is_pool_eligible")
+        .eq("season_type", "regular").eq("week", viewedWeek).eq("is_pool_eligible", true)
+        .order("game_date", {ascending: true});
+      if (cancelled) return;
+      if (error || !data?.length) throw new Error("Semaine indisponible");
+      const rows = await confirmLegacyRegularResults(data, teams, {season: settings.current_season});
+      if (!cancelled) setArchive({week: viewedWeek, games: rows});
+    }
+    loadArchive().catch(() => {
+      if (!cancelled) setArchive({week: viewedWeek, failed: true});
+    });
+    return () => { cancelled = true; };
+  }, [historical, viewedWeek, loadStatus, supabase, teams, settings.current_season, archiveAttempt]);
+
+  const history = historical && archive?.week === viewedWeek ? archive : null;
+  const archivedQb = historical && usedQbs.find(qb => qb.week === viewedWeek);
+  const displayedGames = historical ? history?.games : games;
+  const {theme, pageClassName, gameAccent} = useSeasonalTheme(displayedGames, {activeWeek: currentWeek, viewedWeek, season: settings.current_season});
 
     /* =========================================================
      RESPONSIVE
@@ -1910,6 +1943,7 @@ function WeekScreen({ user, settings, supabase }) {
           user.id
         );
 
+    setPicksUnavailable(Boolean(picksError));
     if (picksError) {
       console.error(
         "Erreur chargement choix :",
@@ -3337,13 +3371,14 @@ function WeekScreen({ user, settings, supabase }) {
       </section>
 
       <WeekNavigator client={supabase} currentWeek={currentWeek} viewedWeek={viewedWeek}
-        onChange={week => {
+        history onChange={week => {
           setQbMenuOpen(false);
-          setPreviewWeek(week > currentWeek ? week : null);
+          setArchive(null);
+          setPreviewWeek(week === currentWeek ? null : week);
         }}
       />
 
-      {previewing ? (
+      {viewedWeek > currentWeek ? (
         <FutureSchedule key={viewedWeek} client={supabase} currentWeek={currentWeek}
           week={viewedWeek}>
           {games => <PersonalGames games={games} preview gameAccent={gameAccent}
@@ -3358,6 +3393,35 @@ function WeekScreen({ user, settings, supabase }) {
               refreshData();
             }}>Choix indisponibles · Réessayer</button>}
         </section>
+      ) : historical ? (
+        history?.failed || picksUnavailable ? (
+          <section className="card" role="alert">
+            <button type="button" className="button-secondary" onClick={() => {
+              setArchive(null);
+              setArchiveAttempt(n => n + 1);
+              if (picksUnavailable) {
+                setLoadStatus("loading");
+                refreshData();
+              }
+            }}>Historique indisponible · Réessayer</button>
+          </section>
+        ) : !history ? (
+          <p role="status">Chargement de la semaine {viewedWeek}…</p>
+        ) : (
+          <>
+            {archivedQb && (
+              <section className="card">
+                <h2 style={{marginTop: 0, color: "#22c55e"}}>Ton QB</h2>
+                <strong>{archivedQb.name}</strong>
+                {archivedQb.replaced && <p>{archivedQb.details[2]}</p>}
+                <p style={{marginBottom: 0, color: "#cbd5e1"}}>{archivedQb.details.at(-1)}</p>
+              </section>
+            )}
+            <PersonalGames games={history.games} savedPicks={savedPicks} currentWeek={viewedWeek}
+              gameAccent={gameAccent} getTeamLogo={getTeamLogo} formatTeamRecord={formatTeamRecord}
+              isMobile={isMobile} isDesktop={isDesktop} />
+          </>
+        )
       ) : (
         <>
 

@@ -2344,7 +2344,7 @@ const [
     setLiveGames,
   ] = useState({});
 
-  const {theme, pageClassName, gameAccent} = useSeasonalTheme(weekGames, {activeWeek: currentWeek, viewedWeek});
+  const {theme, pageClassName, gameAccent} = useSeasonalTheme(weekGames, {activeWeek: currentWeek, viewedWeek, season: settings.current_season});
 
   // Decorate only the picks returned by the normal, permission-filtered query.
   const visibleWeek = !loading && viewedWeek === currentWeek && qbPicks.length > 0 &&
