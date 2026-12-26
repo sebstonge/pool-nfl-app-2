@@ -19,15 +19,16 @@ export function homeSummary(data,now=Date.now()) {
   const own=scoped.picks.filter(p=>p.user_id===data.userId);
   const complete=hasCompleteSubmission({...scoped,userId:data.userId,roundId:round.id});
   const touched=own.length || scoped.qbPicks.some(p=>p.user_id===data.userId) || scoped.paths.some(p=>p.user_id===data.userId);
-  const upcoming=scoped.games.filter(g=>g.game_status!=='post'&&Date.parse(g.game_date)>now).sort((a,b)=>Date.parse(a.game_date)-Date.parse(b.game_date));
+  const upcoming=scoped.games.filter(g=>!['post','in'].includes(g.game_status)&&Date.parse(g.game_date)>now).sort((a,b)=>Date.parse(a.game_date)-Date.parse(b.game_date));
   return {round,...scoped,complete,submission:complete?'Soumis':touched?'Incomplet':'Non soumis',
     path:scoped.paths.find(p=>p.user_id===data.userId),qb:scoped.qbPicks.find(p=>p.user_id===data.userId),next:upcoming[0]};
 }
 export function qbGroups(data,round) {
   const groups=new Map();
   for(const pick of data.qbPicks.filter(p=>p.round_id===round.id)) {
-    if(!groups.has(pick.qb_id))groups.set(pick.qb_id,{id:pick.qb_id,qb:pick.qbs,users:new Set()});
-    groups.get(pick.qb_id).users.add(pick.user_id);
+    const key=pick.qbs?.espn_athlete_id ? String(pick.qbs.espn_athlete_id) : pick.qb_id;
+    if(!groups.has(key))groups.set(key,{id:key,qb:pick.qbs,users:new Set()});
+    groups.get(key).users.add(pick.user_id);
   }
   return [...groups.values()].map(g=>({...g,players:[...g.users].map(id=>playerName(data.players.find(p=>p.id===id))).sort((a,b)=>a.localeCompare(b,'fr'))}))
     .sort((a,b)=>(a.qb?.name || '').localeCompare(b.qb?.name || '','fr'));

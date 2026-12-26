@@ -106,6 +106,12 @@ export function PlayoffsAdminView({
               {activeMode?'Voir l’application':'← Mode régulier'}
             </a>
 
+            {activeMode && (
+              <a className={`button-secondary ${styles.navControl}`} href="/admin/qb-observation">
+                Observatoire QB
+              </a>
+            )}
+
             <a
               className={`button-secondary ${styles.navControl}`}
               href="/series/matchs"

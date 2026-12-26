@@ -122,3 +122,13 @@ test('responsive CSS keeps bounded columns and respects reduced motion',()=>{
   assert.match(css,/@media \(max-width: 350px\)[\s\S]*grid-template-columns: minmax\(0, 1fr\)/);
   assert.match(css,/@media \(prefers-reduced-motion: reduce\)[\s\S]*animation: none/);
 });
+
+test('playoffs reuse the card without weekly terminology or simulated progress',()=>{
+  const waiting=render({roundName:'Wild Card',status:'running'});
+  assert.doesNotMatch(waiting,/semaine|Équipes NFL|step done|aria-current/);
+  assert.match(waiting,/Wild Card/);
+  assert.equal((waiting.match(/class="step pending"/g)||[]).length,4);
+  const finished=render({roundName:'Divisional',status:'success',completed:{scores:4,qb:8,points:8,rankings:9}});
+  for(const label of ['4 matchs','8 ratings crédités','8 joueurs','9 joueurs','Divisional'])assert.ok(finished.includes(label));
+  assert.doesNotMatch(finished,/semaine|Équipes NFL/);
+});

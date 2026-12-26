@@ -9,6 +9,10 @@ import {
   signedExchange, withNativeQbFixture,
 } from './qb_native_fixture.mjs';
 
+import { createScheduledObservationHandler } from '../../scripts/qb-announcements/scheduled.mjs';
+import { buildQbRecommendations } from '../../lib/qb-observation/recommendations.mjs';
+import { manualQbDecision } from '../../lib/qb-observation/manualDecision.mjs';
+
 const secondAdmin = '00000000-0000-0000-0000-000000000004';
 const native = { skip: !process.env.QB_TEST_PG_BIN };
 const embedded = { skip: !process.env.PGLITE_MODULE };
@@ -110,12 +114,13 @@ function observationReport(db, claim, {
       : [reportedQB],
   };
   const decisions = [{
-    team: 'WAS', match: { id: String(5000 + week), opponent: 'BUF', kickoffAt: firstKickoffAt },
+    team: 'WAS', match: { id: claim.round ? claim.eventIds[0] : String(5000 + week), opponent: 'BUF', kickoffAt: firstKickoffAt },
     previousQB, newQB, espnAthleteId: newQB?.id ?? null, url: title ? schedulesOutlet : reasonOutlet,
     status: 'ambiguous', reason, title,
   }];
   const raw = JSON.stringify({
     mode: 'observation', runId, season, week, revision, firstKickoffAt,
+    ...(claim.round && { roundId: claim.round.id, roundKey: claim.round.key }),
     status: 'completed', observedAt, errors: [],
     decisions,
     sourceState: {
@@ -1074,5 +1079,118 @@ test('a successful catalogue statement is rolled back with its audit when commit
     assert.match((await attempted).message, /gelé au premier coup/i);
     assert.deepEqual(await db.criticalState(), before);
     assert.deepEqual(await ledger(db), []);
+  });
+});
+
+async function playoffObserver(db) {
+  await migrate(db);
+  for (const file of ['20261217144709_playoff_integrity.sql','20261217144729_playoff_qb_observation.sql']) {
+    await db.sql(await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  }
+  await enableManual(db);
+  await db.sql(`update settings set phase='playoffs',regular_finalized_at=now() where id=1;
+    insert into playoff_rounds(id,season,round_key,round_name,round_order,status)
+      values(55,2026,'super_bowl','Super Bowl',4,'open');
+    insert into playoff_games(round_id,external_game_id,game_date,home_team,away_team,game_status)
+      values(55,'77111',now()+interval '1 day','Washington Commanders','Buffalo Bills','pre');`);
+}
+
+test('playoff observer uses the signed round, keeps the slot and protects the pre-freeze Q', catalogue, async () => {
+  await withCatalogueFixture(async db => {
+    await playoffObserver(db);
+    const before = await db.criticalState();
+    const id = await qbId(db, '99');
+    const claim = await claimObservation(db);
+    assert.deepEqual(claim.round, { id:55, key:'super_bowl', teams:{ 77111:['BUF','WAS'] } });
+    assert.equal(claim.week, undefined);
+    const response = JSON.parse(await db.sql(observationReport(db, claim, {candidate:true})));
+    assert.equal(response.status, 'stored');
+    const getQ = async (actor=member,round=55) => JSON.parse(await db.asRole(actor,
+      `select public.read_playoff_qb_uncertainty(${round});`));
+    assert.deepEqual(await getQ(admin), {});
+    assert.deepEqual(await getQ(member,54), {});
+    assert.deepEqual(await getQ(), {[id]: { athlete:'99', kickoff: Date.parse(claim.firstKickoffAt) }});
+    const log = await observationLog(db);
+    const entry = log.entries[0];
+    assert.equal(entry.roundId,55);
+    assert.equal(entry.currentSignal,true);
+    const menu = await adminMenu(db);
+    const [recommendation] = buildQbRecommendations(log, {menu});
+    assert.equal(recommendation.potentialQb.id, suggested.id);
+    assert.equal(recommendation.reservation, false);
+    assert.equal(buildQbRecommendations(log, {menu:{...menu, roundId:56}}).length,0);
+    assert.equal(manualQbDecision(recommendation, {...menu, roundId:56}), null);
+    const card = await readCard(db,entry);
+    assert.equal(manualQbDecision(recommendation, menu).expectedState, card.state);
+    await db.sql(`insert into playoff_picks(user_id,game_id,picked_team,predicted_spread)
+      select '${member}',id,'Washington Commanders',7 from playoff_games where round_id=55;
+      insert into playoff_qb_picks(round_id,user_id,qb_id,selected_qb_name,selected_team,selected_espn_athlete_id)
+      values(55,'${member}','${id}','Current QB','Commanders','99');`);
+    assert.equal(JSON.parse(await apply(db,card,'suggested',{athlete:suggested})).outcome,'confirmed');
+    assert.equal(await db.sql('select selected_espn_athlete_id from playoff_qb_picks where round_id=55;'),'99');
+    await assert.rejects(apply(db,card,'current'), stale);
+    assert.deepEqual(await getQ(),{});
+    assert.equal(await qbId(db,'101'),id);
+    assert.deepEqual(await flags(db),[false,false,true]);
+    assert.deepEqual(business(await db.criticalState()),business(before));
+  });
+});
+
+test('playoff observer freezes on first game, including late entrants, then drops Q at individual kickoff', catalogue, async () => {
+  await withCatalogueFixture(async db => {
+    await playoffObserver(db);
+    await db.sql(`insert into teams(name,espn_abbr) values ('Kansas City Chiefs','KC'),('Philadelphia Eagles','PHI');
+      update playoff_rounds set round_key='conference',round_order=3 where id=55;
+      insert into playoff_games(round_id,external_game_id,game_date,home_team,away_team,game_status)
+        values(55,'77112',now()+interval '1 hour','Kansas City Chiefs','Philadelphia Eagles','pre');`);
+    const id = await qbId(db,'99');
+    const getQ = async () => JSON.parse(await db.asRole(member,'select public.read_playoff_qb_uncertainty(55);'));
+    const claim = await claimObservation(db);
+    const signed = observationReport(db,claim);
+    assert.equal(JSON.parse(await db.sql(signed)).status,'stored');
+    const card = await readCard(db,(await observationLog(db)).entries[0]);
+    assert.equal((await getQ())[id].athlete,'99');
+    // Mark the first fixture in progress after a timely observation.
+    await db.sql(`update playoff_games set game_date=clock_timestamp(),game_status='in' where external_game_id='77112';
+      update playoff_rounds set status='locked' where id=55;`);
+    assert.equal((await getQ())[id].athlete,'99');
+    assert.equal((await adminMenu(db)).manualOpen,false);
+    assert.equal(JSON.parse(await db.sql(exchangeSql(signedExchange(db.secret,'claim')))).status,'outside_window');
+    await assert.rejects(apply(db,card,'current'),stale);
+    await db.sql(`update playoff_games set game_date=clock_timestamp() where external_game_id='77111';`);
+    assert.deepEqual(await getQ(),{});
+  });
+});
+
+test('playoff observer scheduled worker exchanges signed reports and coalesces retries', catalogue, async () => {
+  await withCatalogueFixture(async db => {
+    await playoffObserver(db);
+    const event = { source: 'aws.scheduler', 'detail-type':'qb-observation', detail:{version:1} };
+    const url = 'https://abcdefghijklmnopqrst.supabase.co';
+    let calls = 0;
+    const worker = createScheduledObservationHandler({
+      env: { QB_OBSERVATION_ENABLED:'true', QB_OBSERVATION_SECRET:db.secret,
+        QB_OBSERVATION_SUPABASE_URL:url, QB_OBSERVATION_SUPABASE_PUBLISHABLE_KEY:'sb_publishable_' + 's'.repeat(32) },
+      fetcher: async (target,{ body }) => {
+        assert.equal(target, url + '/rest/v1/rpc/qb_observer_exchange');
+        return Response.json(JSON.parse(await db.sql(exchangeSql(JSON.parse(body)))));
+      },
+      readSchedule: async (season,week,teams,fetcher,now,round) => {
+        assert.equal(week,undefined);
+        assert.equal(round.key,'super_bowl');
+        const kickoffAt = new Date(now()+86_400_000).toISOString();
+        return {season,firstKickoffAt:kickoffAt,games:[{id:'77111',teams:['BUF','WAS'],kickoffAt,phase:'pre'}]};
+      },
+      collect: async ({baseline}) => {
+        calls++;
+        assert.deepEqual(Object.keys(baseline).sort(),['BUF','WAS']);
+        return {decisions:[],errors:[]};
+      },
+    });
+    assert.deepEqual(await worker(event),{status:'stored'});
+    assert.deepEqual(await worker(event),{status:'already_dispatched'});
+    assert.equal(calls,1);
+    assert.equal((await observationLog(db)).runs[0].status,'completed');
+    assert.deepEqual(await flags(db),[false,false,true]);
   });
 });

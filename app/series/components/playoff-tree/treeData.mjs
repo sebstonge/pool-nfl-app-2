@@ -8,17 +8,22 @@ export const ROUNDS = [
 
 export function hasCompleteSubmission({ roundId, games, picks, paths, qbPicks, userId }) {
   const currentGames = games.filter(game => game.round_id === roundId);
-  return Boolean(userId && roundId && currentGames.length &&
-    qbPicks.some(row => row.user_id === userId && row.round_id === roundId && row.qb_id) &&
+  const qb = qbPicks.find(row => row.user_id === userId && row.round_id === roundId && row.qb_id);
+  // Only a missed game explicitly recorded by the transaction counts as
+  // complete without a pick. A partial or stale read must fail closed.
+  const missed = new Set(qb?.missed_game_ids ?? []);
+  return Boolean(userId && roundId && qb && missed.size < currentGames.length &&
+    [...missed].every(id => currentGames.some(game => game.id === id)
+      && !picks.some(pick => pick.user_id === userId && pick.game_id === id)) &&
     paths.some(row => row.user_id === userId && row.round_id === roundId && row.team) &&
-    currentGames.every(game => picks.some(pick =>
+    currentGames.every(game => missed.has(game.id) || picks.some(pick =>
       pick.user_id === userId && pick.game_id === game.id &&
       [game.away_team, game.home_team].includes(pick.picked_team) &&
       pick.predicted_spread !== null && pick.predicted_spread !== undefined
     )));
 }
 
-export function buildRounds({ rounds, games, picks, paths }) {
+export function buildRounds({ rounds, games, picks, paths, qbPicks = [] }) {
   return ROUNDS.map(definition => {
     const round = rounds.find(row => row.round_key === definition.key);
     return {
@@ -26,6 +31,7 @@ export function buildRounds({ rounds, games, picks, paths }) {
       id: round?.id,
       games: round ? games.filter(game => game.round_id === round.id).map(game => ({
         ...game,
+        missed: qbPicks.some(row => row.round_id === round.id && row.missed_game_ids?.includes(game.id)),
         pick: picks.find(pick => pick.game_id === game.id) || null,
       })) : [],
       path: round ? paths.find(path => path.round_id === round.id) || null : null,
@@ -49,11 +55,11 @@ export async function loadPersonalTree(client, { season, roundId, userId }) {
   const [games, paths, qbPicks] = await Promise.all([
     read(client.from('playoff_games').select('*').in('round_id', roundIds).order('game_date')),
     read(client.from('playoff_team_paths').select('*').eq('user_id', userId).in('round_id', roundIds)),
-    read(client.from('playoff_qb_picks').select('user_id, round_id, qb_id').eq('user_id', userId).eq('round_id', roundId)),
+    read(client.from('playoff_qb_picks').select('user_id, round_id, qb_id, missed_game_ids').eq('user_id', userId).in('round_id', roundIds)),
   ]);
   const picks = games.length ? await read(client.from('playoff_picks').select('*').eq('user_id', userId).in('game_id', games.map(game => game.id))) : [];
   return {
     complete: hasCompleteSubmission({ roundId, userId, games, picks, paths, qbPicks }),
-    rounds: buildRounds({ rounds, games, picks, paths }),
+    rounds: buildRounds({ rounds, games, picks, paths, qbPicks }),
   };
 }

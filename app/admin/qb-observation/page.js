@@ -73,7 +73,7 @@ function Run({ run }) {
   return (
     <details className={styles.row}>
       <summary>
-        <strong>Saison {run.season} · Semaine {run.week}</strong>
+        <strong>Saison {run.season} · {run.roundName ?? `Semaine ${run.week}`}</strong>
         <span className={styles.note}>{RUN_STATUS[run.status] ?? run.status} · {torontoDate(date)}</span>
       </summary>
       <dl className={styles.fields}>
@@ -122,7 +122,7 @@ function Entry({ entry, receipt }) {
           {entry.newQB?.name && ` · ${entry.newQB.name}`}
         </strong>
         <span className={styles.note}>
-          Saison {entry.season} · Semaine {entry.week} · {status}
+          Saison {entry.season} · {entry.roundName ?? `Semaine ${entry.week}`} · {status}
         </span>
       </summary>
       <dl className={styles.fields}>

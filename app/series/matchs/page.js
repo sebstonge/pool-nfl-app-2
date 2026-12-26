@@ -1,11 +1,15 @@
 "use client";
 import { getPlayoffContext, assertPlayoffRounds } from "../../../lib/playoffs/context.mjs";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { selectedQuarterback } from "../../../lib/playoffs/submissions.mjs";
+import { QbName, useQbUncertainty } from "../../matchs/QbUncertainty";
+import { estimatedServerTime, useRoundClock } from "./useRoundClock";
+import RoundStatus from "./RoundStatus";
 import { supabase } from "../../../lib/supabase";
 import { availableQBs } from "../../../lib/playoffs/scoring.mjs";
 import { loadProcessedResults, publishedPlayoffResults } from "../components/public-pages/processedResults.mjs";
-import { loadRoundSubmissions, pendingPlayoffPlayers, playoffQbAverages } from "./matchData.mjs";
+import { validStarter, liveRoundPasser, loadRoundSubmissions, pendingPlayoffPlayers, playoffQbAverages, futureGames, pathOptions, selectionStillValid, usedQuarterbacks } from "./matchData.mjs";
 import PersonalPlayoffTree from "../components/playoff-tree/PersonalPlayoffTree";
 
 function normalizeName(value = "") {
@@ -226,24 +230,9 @@ function formatGameDate(dateString) {
 
   const date = new Date(dateString);
 
-  const days = [
-    "DIMANCHE",
-    "LUNDI",
-    "MARDI",
-    "MERCREDI",
-    "JEUDI",
-    "VENDREDI",
-    "SAMEDI",
-  ];
-
-  const day = days[date.getDay()];
-
-  const time = date.toLocaleTimeString("fr-CA", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-
-  return `${day} · ${time}`;
+  return date.toLocaleString("fr-CA", {
+    timeZone: "America/Toronto", weekday: "long", hour: "2-digit", minute: "2-digit"
+  }).toUpperCase();
 }
 
 function GameTimeBar({
@@ -346,8 +335,8 @@ function getLiveScore(summary) {
     );
 
   if (
-    !away ||
-    !home
+    !away?.score?.toString().trim() ||
+    !home?.score?.toString().trim()
   ) {
     return null;
   }
@@ -401,370 +390,6 @@ function getQuarterLabel(period) {
   }
 
   return "";
-}
-
-function getLivePassers(summary) {
-  const passers = [];
-
-  const boxscoreTeams =
-    summary?.boxscore?.players || [];
-
-  boxscoreTeams.forEach(
-    (teamBox) => {
-      const team =
-        teamBox?.team || {};
-
-      const teamNames = [
-        team.abbreviation,
-        team.shortDisplayName,
-        team.displayName,
-        team.name,
-      ]
-        .filter(Boolean)
-        .map(
-          (value) =>
-            String(
-              value
-            )
-              .toLowerCase()
-              .trim()
-        );
-
-      const passingCategory =
-        teamBox.statistics?.find(
-          (category) =>
-            category.name ===
-              "passing" ||
-            category.displayName ===
-              "Passing"
-        );
-
-      if (
-        !passingCategory
-      ) {
-        return;
-      }
-
-      const labels =
-        passingCategory.labels || [];
-
-      const ratingIndex =
-        labels.findIndex(
-          (label) =>
-            [
-              "RTG",
-              "RAT",
-              "RATE",
-            ].includes(
-              String(
-                label
-              ).toUpperCase()
-            )
-        );
-
-      if (
-        ratingIndex === -1
-      ) {
-        return;
-      }
-
-      (
-        passingCategory
-          .athletes || []
-      ).forEach(
-        (row) => {
-          const rating =
-            Number(
-              row.stats?.[
-                ratingIndex
-              ]
-            );
-
-          if (
-            Number.isNaN(
-              rating
-            )
-          ) {
-            return;
-          }
-
-          passers.push({
-            athleteId:
-              row.athlete?.id
-                ? String(
-                    row.athlete.id
-                  )
-                : null,
-
-            name:
-              row.athlete
-                ?.displayName ||
-              row.athlete
-                ?.shortName ||
-              "",
-
-            rating,
-
-            teamNames,
-          });
-        }
-      );
-    }
-  );
-
-  return passers;
-}
-
-function normalizeTeam(value) {
-  return String(
-    value || ""
-  )
-    .toLowerCase()
-    .trim();
-}
-
-function teamMatches(
-  qbTeam,
-  teamNames
-) {
-  const normalizedQbTeam =
-    normalizeTeam(
-      qbTeam
-    );
-
-  if (
-    !normalizedQbTeam
-  ) {
-    return false;
-  }
-
-  return (
-    teamNames || []
-  ).some(
-    (name) => {
-      const normalizedName =
-        normalizeTeam(
-          name
-        );
-
-      return (
-        normalizedName ===
-          normalizedQbTeam ||
-        normalizedName.includes(
-          normalizedQbTeam
-        ) ||
-        normalizedQbTeam.includes(
-          normalizedName
-        )
-      );
-    }
-  );
-}
-
-/* =========================================================
-   TROUVE LES DONNÉES ESPN DU MATCH EXACT DU QB
-   ========================================================= */
-
-function findQbGameData(
-  qbPick,
-  liveGames,
-  allWeekGames,
-  includePost = true
-) {
-  const qb =
-    qbPick?.qbs;
-
-  if (
-    !qb?.team
-  ) {
-    return null;
-  }
-
-  /*
-   * 1. On trouve d'abord le match EXACT
-   *    de l'équipe du QB dans l'horaire
-   *    officiel de la semaine.
-   *
-   * On ne cherche JAMAIS directement
-   * dans tous les liveGames.
-   */
-  const scheduledGame =
-    (
-      allWeekGames || []
-    ).find(
-      (game) =>
-        normalizeName(
-          game.home_team
-        ) ===
-          normalizeName(
-            qb.team
-          ) ||
-        normalizeName(
-          game.away_team
-        ) ===
-          normalizeName(
-            qb.team
-          )
-    );
-
-  if (
-    !scheduledGame
-  ) {
-    return null;
-  }
-
-  /*
-   * 2. On récupère ensuite uniquement
-   *    les données ESPN correspondant
-   *    à CE match précis.
-   */
-  const matchingGame =
-    liveGames?.[
-      scheduledGame.id
-    ] || null;
-
-  if (
-    !matchingGame
-  ) {
-    return null;
-  }
-
-  const state =
-    matchingGame
-      ?.status
-      ?.state;
-
-  const validState =
-    state === "in" ||
-    (
-      includePost &&
-      state === "post"
-    );
-
-  if (
-    !validState
-  ) {
-    return null;
-  }
-
-  const passers =
-    matchingGame.passers || [];
-
-  let passer =
-    null;
-
-  /*
-   * 3. PRIORITÉ ABSOLUE :
-   *    retrouver le QB sélectionné
-   *    par son ESPN athlete ID.
-   *
-   * Si le QB sélectionné a joué,
-   * même s'il est ensuite blessé
-   * ou remplacé pendant le match,
-   * il demeure le QB du joueur.
-   */
-  if (
-    qb.espn_athlete_id
-  ) {
-    passer =
-      passers.find(
-        (row) =>
-          String(
-            row.athleteId
-          ) ===
-          String(
-            qb.espn_athlete_id
-          )
-      ) || null;
-  }
-
-  /*
-   * 4. Deuxième tentative :
-   *    retrouver le QB sélectionné
-   *    par son nom.
-   */
-  if (
-    !passer
-  ) {
-    const qbName =
-      String(
-        qb.name || ""
-      )
-        .toLowerCase()
-        .trim();
-
-    passer =
-      passers.find(
-        (row) =>
-          String(
-            row.name || ""
-          )
-            .toLowerCase()
-            .trim() ===
-          qbName
-      ) || null;
-  }
-
-  /*
-   * 5. REMPLACEMENT AUTOMATIQUE
-   *
-   * Si le QB sélectionné n'apparaît
-   * PAS parmi les passers ESPN,
-   * on cherche le véritable passeur
-   * de son équipe.
-   *
-   * Cette détection fonctionne
-   * maintenant PENDANT LE LIVE
-   * ainsi qu'après le match.
-   *
-   * Exemple :
-   *
-   * Tua est sélectionné.
-   * Tua ne joue pas.
-   * Cooper Rush commence le match
-   * et possède les stats de passe.
-   *
-   * => Cooper Rush devient le QB
-   *    affiché immédiatement.
-   *
-   * IMPORTANT :
-   *
-   * Si Tua avait commencé le match
-   * puis s'était blessé, il serait
-   * présent dans passers.
-   *
-   * On conserverait donc Tua et
-   * son propre passer rating.
-   */
-  if (
-    !passer
-  ) {
-    passer =
-      passers.find(
-        (row) =>
-          teamMatches(
-            qb.team,
-            row.teamNames
-          )
-      ) || null;
-  }
-
-  /*
-   * Si aucun passeur de cette équipe
-   * n'est encore présent chez ESPN,
-   * on ne devine rien.
-   *
-   * Le QB sélectionné demeure affiché
-   * avec Rating -- jusqu'à ce qu'ESPN
-   * fournisse les premières stats
-   * du véritable passeur.
-   */
-  return {
-    game:
-      matchingGame,
-
-    passer,
-  };
 }
 
 function QBPhoto({
@@ -826,171 +451,23 @@ function QBPhoto({
    ORDRE DE SÉLECTION QB
    ========================================================= */
 
-function SelectionOrderBar({
-  players,
-  currentUserId,
-  roundName,
-}) {
-  /*
-   * Lorsque les 13 joueurs ont soumis,
-   * la carte disparaît complètement.
-   */
-  if (!players || players.length === 0) {
-    return null;
-  }
-
-  return (
-    <section
-      className="card"
-      style={{
-        padding: 20,
-        overflow: "hidden",
-      }}
-    >
-      <div>
-        <h2
-          style={{
-            margin: 0,
-            color: "#f8fafc",
-            fontSize: 22,
-          }}
-        >
-          🏈 Soumissions de la ronde
-        </h2>
-
-        <p
-          style={{
-            margin: "6px 0 0",
-            color: "#94a3b8",
-            fontSize: 13,
-          }}
-        >
-          Choix à soumettre · {roundName} · Ordre alphabétique
-        </p>
-      </div>
-
-      <div
-        style={{
-          display: "flex",
-          gap: 10,
-          overflowX: "auto",
-          paddingTop: 18,
-          paddingBottom: 4,
-          WebkitOverflowScrolling: "touch",
-        }}
-      >
-        {players.map((player, index) => {
-          const isNext = index === 0;
-          const isMe =
-            player.id === currentUserId;
-
-          return (
-            <div
-              key={player.id}
-              style={{
-                flex: "0 0 auto",
-                minWidth: 160,
-                padding: "12px 14px",
-                borderRadius: 16,
-                background: isNext
-                  ? "rgba(34,197,94,0.12)"
-                  : "rgba(15,23,42,0.72)",
-                border: isNext
-                  ? "1px solid rgba(34,197,94,0.34)"
-                  : "1px solid rgba(148,163,184,0.14)",
-              }}
-            >
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 8,
-                }}
-              >
-                <span
-                  style={{
-                    width: 27,
-                    height: 27,
-                    borderRadius: "50%",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    background: isNext
-                      ? "#22c55e"
-                      : "rgba(148,163,184,0.14)",
-                    color: isNext
-                      ? "#052e16"
-                      : "#cbd5e1",
-                    fontWeight: 900,
-                    fontSize: 12,
-                    flexShrink: 0,
-                  }}
-                >
-                  {index + 1}
-                </span>
-
-                <strong
-                  style={{
-                    color: "#f8fafc",
-                    fontSize: 14,
-                    lineHeight: 1.15,
-                  }}
-                >
-                  {playerRealName(player)}
-                </strong>
-              </div>
-
-              <div
-                style={{
-                  display: "flex",
-                  gap: 6,
-                  flexWrap: "wrap",
-                  marginTop: 9,
-                }}
-              >
-                {isNext && (
-                  <span
-                    style={{
-                      padding: "4px 8px",
-                      borderRadius: 999,
-                      background:
-                        "rgba(34,197,94,0.16)",
-                      color: "#86efac",
-                      fontSize: 10,
-                      fontWeight: 900,
-                    }}
-                  >
-                    À SOUMETTRE
-                  </span>
-                )}
-
-                {isMe && (
-                  <span
-                    style={{
-                      padding: "4px 8px",
-                      borderRadius: 999,
-                      background:
-                        "rgba(59,130,246,0.14)",
-                      color: "#93c5fd",
-                      fontSize: 10,
-                      fontWeight: 900,
-                    }}
-                  >
-                    TOI
-                  </span>
-                )}
-              </div>
-            </div>
-          );
-        })}
-      </div>
-    </section>
-  );
+function SelectionOrderBar({players}) {
+  return <section className="card">
+    <h2 style={{margin:0,fontSize:18}}>En attente de soumission</h2>
+    <p style={{margin:"8px 0 0",color:"#cbd5e1"}}>{players.map(playerRealName).join(" · ")}</p>
+  </section>;
 }
 
-/* =========================================================
-   CARTE D'UN MATCH DÉJÀ SOUMIS
-   ========================================================= */
+async function read(query) {
+  const {data,error} = await query;
+  if (error) throw error;
+  return data;
+}
+
+function starters() {
+  return read(supabase.from("qbs").select("id, name, team, espn_athlete_id, active, is_active_starter")
+    .eq("active", true).eq("is_active_starter", true).order("name"));
+}
 
 function SubmittedGameCard({
   game,
@@ -1679,16 +1156,14 @@ export default function Matchs() {
     setQbs,
   ] = useState([]);
 
-  const [
-    availableQbs,
-    setAvailableQbs,
-  ] = useState([]);
-
-  const [
-    selectedQbId,
-    setSelectedQbId,
-  ] = useState("");
-
+  const [history, setHistory] = useState([]);
+  const [chosenQb, setChosenQb] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const [eligible, setEligible] = useState(false);
+  const loadVersion = useRef(0);
+  const draftOwner = useRef(null);
   const [
     qbMenuOpen,
     setQbMenuOpen,
@@ -1723,10 +1198,6 @@ export default function Matchs() {
     qbPlayoffAverages,
     setQbPlayoffAverages,
   ] = useState({});
-  const [
-    usedQbs,
-    setUsedQbs,
-  ] = useState([]);
     const [
     isMobile,
     setIsMobile,
@@ -1789,420 +1260,119 @@ export default function Matchs() {
      ========================================================= */
 
   async function loadData() {
-    const {
-      data: sessionData,
-    } =
-      await supabase.auth.getSession();
-
-    const currentUser =
-      sessionData.session?.user ??
-      null;
-
-    setUser(currentUser);
-    if (!currentUser) return;
-
-    /* ================= ÉQUIPES ================= */
-
-    const {
-      data: teamsData,
-    } =
-      await supabase
-        .from("teams")
-        .select("*");
-
-    setTeams(
-      teamsData || []
-    );
-
-    // Current Playoffs round and validated usage history only.
-    let season;
-    try { ({ season } = await getPlayoffContext(supabase)); }
-    catch { setMessage("Contexte global indisponible."); return; }
-    const { data: playoffRounds, error: playoffRoundError } = await supabase.from("playoff_rounds").select("*").eq("season", season).order("round_order");
-    if (playoffRoundError) { setMessage("Impossible de charger les rondes."); return; }
-    const seasonRounds = assertPlayoffRounds(playoffRounds || [], season);
-    const playoffRound = seasonRounds.find(r=>['open','locked','scored'].includes(r.status)) || [...seasonRounds].reverse().find(r=>r.status==='finalized') || seasonRounds[0];
-    if (!playoffRound) { setMessage("Aucune ronde disponible."); return; }
-    let processed;
+    const version = ++loadVersion.current;
+    setLoadError(false);
+    setLoaded(false);
     try {
-      processed = await loadProcessedResults(supabase, seasonRounds, season);
-    } catch {
-      setMessage("Résultats Playoffs indisponibles."); return;
-    }
-    const resultContext = {season, rounds:seasonRounds, processed};
-    const processedRows = publishedPlayoffResults(resultContext).results.filter(r=>r.user_id===currentUser.id);
-    setQbPlayoffAverages(playoffQbAverages(resultContext));
-    const previousResults = (processedRows || []).filter(r=>r.round_order<playoffRound.round_order);
-    const previous = [...previousResults].sort((a,b)=>a.round_order-b.round_order).at(-1);
-    setLockedPath(previous?.path_alive ? previous.path_team : null);
-    const {data: seeds} = await supabase.from("playoff_seeds").select("team,seed,finalized_at").eq("season",season);
-    setByeTeams(playoffRound.round_key==='wild_card' ? (seeds||[]).filter(s=>s.seed===1&&s.finalized_at).map(s=>s.team) : []);
-    setActivePlayoffRound(
-      playoffRound || null
-    );
-    let playoffSchedule = [];
-
-    if (playoffRound?.id) {
-      const {
-        data: playoffGamesData,
-        error: playoffGamesError,
-      } =
-        await supabase
-          .from("playoff_games")
-          .select("*")
-          .eq(
-            "round_id",
-            playoffRound.id
-          )
-          .order(
-            "game_date",
-            {
-              ascending: true,
-            }
-          );
-
-      if (playoffGamesError) {
-        console.error(
-          "Erreur chargement matchs Wild Card :",
-          playoffGamesError.message
-        );
+      const session = await read(supabase.auth.getSession());
+      const currentUser = session.session?.user;
+      if (!currentUser) throw Error("Connexion requise");
+      const {season, phase} = await getPlayoffContext(supabase);
+      const seasonRounds = assertPlayoffRounds(await read(supabase.from("playoff_rounds")
+        .select("*").eq("season", season).order("round_order")), season);
+      const round = seasonRounds.find(r => ['open','locked','scored'].includes(r.status))
+        || [...seasonRounds].reverse().find(r => r.status === 'finalized') || seasonRounds[0];
+      if (!round) throw Error("Aucune ronde");
+      const [teamRows, schedule, roster, seeds, processed, members, ownPath, ownQb] = await Promise.all([
+        read(supabase.from("teams").select("*")),
+        read(supabase.from("playoff_games").select("*").eq("round_id",round.id).order("game_date")),
+        starters(),
+        read(supabase.from("playoff_seeds").select("team,seed,finalized_at").eq("season",season)),
+        loadProcessedResults(supabase, seasonRounds, season),
+        read(supabase.from("season_participants").select("user_id").eq("season",season).eq("confirmed",true)),
+        read(supabase.from("playoff_team_paths").select("*").eq("user_id",currentUser.id).eq("round_id",round.id).maybeSingle()),
+        read(supabase.from("playoff_qb_picks").select("*, qbs(id,name,team,espn_athlete_id)")
+          .eq("user_id",currentUser.id).eq("round_id",round.id).maybeSingle()),
+      ]);
+      const weekSchedule = schedule.map(game => ({...game, is_pool_eligible:true}));
+      const ownPicks = weekSchedule.length ? await read(supabase.from("playoff_picks").select("*")
+        .eq("user_id",currentUser.id).in("game_id",weekSchedule.map(game => game.id))) : [];
+      if (version !== loadVersion.current) return;
+      const key = currentUser.id + ":" + round.id;
+      if (draftOwner.current !== key || ownQb) {
+        setChosenQb(null);
+        setSuperBowlTotal(ownQb?.super_bowl_total ?? "");
+        setDraftPicks({});
+        setSuperBowlPrediction(ownPath?.team || "");
+        draftOwner.current = key;
       }
-
-      playoffSchedule =
-        playoffGamesData || [];
-    }
-
-    /*
-     * Dans les séries, tous les matchs de la ronde
-     * sont admissibles au pool.
-     *
-     * On ajoute temporairement is_pool_eligible=true
-     * pour rester compatible avec les composants
-     * existants de Mes choix pendant la migration.
-     */
-    const weekSchedule =
-      playoffSchedule.map(
-        (game) => ({
-          ...game,
-          is_pool_eligible: true,
-        })
-      );
-
-    setAllWeekGames(
-      weekSchedule
-    );
-
-    setGames(
-      weekSchedule
-    );
-
-    /* =========================================================
-       FIN CHARGEMENT MATCHS SÉRIES
-       ========================================================= */
-
-    /* ================= QB ACTIFS ================= */
-
-    const {
-      data: qbsData,
-    } =
-      await supabase
-        .from("qbs")
-        .select("*")
-        .eq(
-          "active",
-          true
-        )
-        .eq(
-          "is_active_starter",
-          true
-        )
-        .order(
-          "name",
-          {
-            ascending: true,
-          }
-        );
-
-    setQbs(
-      qbsData || []
-    );
-
-    if (!currentUser) {
-      return;
-    }
-
-    /* =========================================================
-       ORDRE DE SÉLECTION QB
-       ========================================================= */
-
-    const {
-      data: playersData,
-      error: playersError,
-    } =
-      await supabase
-        .from("users")
-        .select(
-          "id, email, display_name, real_name"
-        );
-
-    if (playersError) {
-      console.error(
-        "Erreur chargement joueurs :",
-        playersError.message
-      );
-    }
-
-    const players =
-      playersData || [];
-
-    // Concurrent Playoffs submissions: no regular-week selection priority.
-    try {
-      const submissions = await loadRoundSubmissions(supabase, playoffRound.id, weekSchedule);
-      setSelectionOrder(pendingPlayoffPlayers(players, submissions));
-    } catch {
+      setUser(currentUser);
+      setTeams(teamRows);
+      setActivePlayoffRound(round);
+      setGames(weekSchedule);
+      setAllWeekGames(weekSchedule);
+      setQbs(roster);
+      setSavedPicks(Object.fromEntries(ownPicks.map(pick => [pick.game_id, pick])));
+      setExistingQbPick(ownQb && {...ownQb, qbs:selectedQuarterback(ownQb)});
       setSelectionOrder([]);
-      setMessage("Impossible de charger les soumissions de la ronde.");
-    }
+      const resultContext = {season, rounds:seasonRounds, processed};
+      const processedRows = publishedPlayoffResults(resultContext).results.filter(r => r.user_id === currentUser.id);
+      setQbPlayoffAverages(playoffQbAverages(resultContext));
+      setQbRating(processedRows.find(r => r.round_id === round.id)?.qb_result ?? null);
+      const previous = processedRows.filter(r => r.round_order < round.round_order).sort((a,b) => a.round_order - b.round_order);
+      const last = previous.at(-1);
+      setHistory(previous);
+      const survivor = last?.path_alive ? last.path_team : null;
+      setLockedPath(survivor);
+      if (survivor) setSuperBowlPrediction(survivor);
+      setByeTeams(round.round_key === 'wild_card' ? seeds.filter(s => s.seed === 1 && s.finalized_at).map(s => s.team) : []);
+      setEligible(phase === "playoffs" && members.some(m => m.user_id === currentUser.id)
+        && (!last || last.round_order === round.round_order - 1));
+      setLoaded(true);
 
-       /* =========================================================
-       CHOIX DE MATCHS DU JOUEUR — SÉRIES
-       ========================================================= */
-
-    const playoffGameIds =
-      weekSchedule.map(
-        (game) => game.id
-      );
-
-    let picksData = [];
-    let picksError = null;
-
-    if (
-      playoffGameIds.length >
-      0
-    ) {
-      const {
-        data,
-        error,
-      } =
-        await supabase
-          .from(
-            "playoff_picks"
-          )
-          .select("*")
-          .eq(
-            "user_id",
-            currentUser.id
-          )
-          .in(
-            "game_id",
-            playoffGameIds
-          );
-
-      picksData =
-        data || [];
-
-      picksError =
-        error;
-    }
-
-    if (picksError) {
-      console.error(
-        "Erreur chargement choix séries :",
-        picksError.message
-      );
-    }
-
-    const picksByGame =
-      {};
-
-    (
-      picksData || []
-    ).forEach(
-      (pick) => {
-        picksByGame[
-          pick.game_id
-        ] = pick;
+      // Until I have submitted, RLS withholds others' picks. A pending list
+      // computed from that partial view would incorrectly name everyone.
+      if (ownQb && members.length && ['open','locked'].includes(round.status)) {
+        try {
+          const [players, submissions] = await Promise.all([
+            read(supabase.from("users").select("id, display_name, real_name").in("id", members.map(m => m.user_id))),
+            loadRoundSubmissions(supabase, round.id, weekSchedule),
+          ]);
+          if (version === loadVersion.current && players.length === members.length) {
+            setSelectionOrder(pendingPlayoffPlayers(players, submissions));
+          }
+        } catch { /* The optional pending list has no bearing on my receipt. */ }
       }
-    );
-
-    setSavedPicks(
-      picksByGame
-    );
-
-    /* =========================================================
-       FIN CHOIX DE MATCHS — SÉRIES
-       ========================================================= */
-    /* =========================================================
-       PRÉDICTION SUPER BOWL DÉJÀ SOUMISE — SÉRIES
-       ========================================================= */
-
-    const {
-      data:
-        existingTeamPathData,
-      error:
-        existingTeamPathError,
-    } =
-      await supabase
-        .from(
-          "playoff_team_paths"
-        )
-        .select("*")
-        .eq(
-          "user_id",
-          currentUser.id
-        )
-        .eq(
-          "round_id",
-          playoffRound.id
-        )
-        .maybeSingle();
-
-    if (
-      existingTeamPathError
-    ) {
-      console.error(
-        "Erreur chargement prédiction Super Bowl :",
-        existingTeamPathError.message
-      );
+    } catch {
+      if (version === loadVersion.current) setLoadError(true);
     }
-
-    setSuperBowlPrediction(
-      existingTeamPathData
-        ?.team || (previous?.path_alive ? previous.path_team : "")
-    );
-
-    /* =========================================================
-       FIN PRÉDICTION SUPER BOWL SOUMISE — SÉRIES
-       ========================================================= */
-        /* =========================================================
-       QB DÉJÀ SOUMIS — RONDE DES SÉRIES
-       ========================================================= */
-
-    const {
-      data:
-        existingQbPickData,
-      error:
-        existingQbPickError,
-    } =
-      await supabase
-        .from(
-          "playoff_qb_picks"
-        )
-        .select(`
-          *,
-          qbs (
-            id,
-            name,
-            team,
-            logo,
-            espn_athlete_id
-          )
-        `)
-        .eq(
-          "user_id",
-          currentUser.id
-        )
-        .eq(
-          "round_id",
-          playoffRound.id
-        )
-        .maybeSingle();
-
-    if (
-      existingQbPickError
-    ) {
-      console.error(
-        "Erreur chargement QB soumis en séries :",
-        existingQbPickError.message
-      );
-    }
-
-    setSuperBowlTotal(existingQbPickData?.super_bowl_total ?? "");
-    setExistingQbPick(
-      existingQbPickData ||
-        null
-    );
-
-    /* =========================================================
-       FIN QB SOUMIS — SÉRIES
-       ========================================================= */
-    /* =========================================================
-       RATING OFFICIEL DU QB
-       ========================================================= */
-
-    const processedQB = (processedRows || []).find(r=>r.round_id===playoffRound.id)?.qb_result;
-    const officialRating = processedQB || null;
-
-    setQbRating(
-      officialRating
-    );
-
-    // Only selected QBs with confirmed participation are consumed.
-    const usedQbIds = new Set(previousResults.filter(r=>r.qb_consumed).map(r=>r.selected_qb_id));
-
-    const usedQbIdList =
-      Array.from(
-        usedQbIds
-      );
-
-    setUsedQbs(
-      (
-        qbsData || []
-      ).filter(
-        (qb) =>
-          usedQbIdList.includes(
-            qb.id
-          )
-      )
-    );
-
-    /* =========================================================
-       FIN QB UTILISÉS — SÉRIES
-       ========================================================= */
-    /* =========================================================
-       ÉQUIPES QUI JOUENT CETTE SEMAINE
-       ========================================================= */
-
-    const playingTeams =
-      new Set();
-
-    weekSchedule.forEach(
-      (game) => {
-        if (
-          game.home_team
-        ) {
-          playingTeams.add(
-            normalizeName(
-              game.home_team
-            )
-          );
-        }
-
-        if (
-          game.away_team
-        ) {
-          playingTeams.add(
-            normalizeName(
-              game.away_team
-            )
-          );
-        }
-      }
-    );
-
-    /* =========================================================
-       QB DISPONIBLES
-       ========================================================= */
-
-    const filteredQbs = availableQBs(qbsData || [],weekSchedule,previousResults);
-
-    setAvailableQbs(
-      filteredQbs
-    );
   }
-     useEffect(() => {
+
+  useEffect(() => {
     loadData();
+    const {data:{subscription}} = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "SIGNED_OUT" || (event === "SIGNED_IN" && draftOwner.current &&
+          !draftOwner.current.startsWith(session.user.id + ":"))) {
+        ++loadVersion.current;
+        setLoaded(false);
+        setUser(null);
+        setMessage("");
+        setTimeout(loadData, 0);
+      }
+    });
+    return () => { ++loadVersion.current; subscription.unsubscribe(); };
   }, []);
+
+  const active = loaded && ['open','locked'].includes(activePlayoffRound?.status);
+  const {clock, refresh} = useRoundClock(active && eligible ? activePlayoffRound.id : null, games, loaded);
+  const uncertainty = useQbUncertainty(supabase, user?.id, active ? activePlayoffRound.id : null, qbMenuOpen, true);
+  useEffect(() => {
+    if (!active || !eligible || existingQbPick) return;
+    let cancelled = false;
+    async function reloadRoster() {
+      if (document.hidden) return;
+      try {
+        const updated = await starters();
+        if (!cancelled) setQbs(updated);
+      } catch { /* A stale identity is always refused under the submission lock. */ }
+    }
+    if (qbMenuOpen) reloadRoster();
+    window.addEventListener('focus', reloadRoster);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', reloadRoster);
+    };
+  }, [active, eligible, existingQbPick, qbMenuOpen]);
 
      /* =========================================================
      ESPN TEMPORAIRE — LIVE + POST
@@ -2293,63 +1463,11 @@ export default function Matchs() {
                   summary
                 );
 
-              if (!score) {
-                return;
-              }
-
-              const competition =
-                summary?.header
-                  ?.competitions?.[0];
-
-              const competitors =
-                competition
-                  ?.competitors ||
-                [];
-
-              const teamNames =
-                competitors
-                  .flatMap(
-                    (team) => [
-                      team?.team
-                        ?.abbreviation,
-                      team?.team
-                        ?.shortDisplayName,
-                      team?.team
-                        ?.displayName,
-                      team?.team
-                        ?.name,
-                    ]
-                  )
-                  .filter(Boolean)
-                  .map(
-                    (value) =>
-                      String(
-                        value
-                      )
-                        .toLowerCase()
-                        .trim()
-                  );
-
-              results[
-                game.id
-              ] = {
-                gameId:
-                  game.id,
-
-                isPoolEligible:
-                  game.is_pool_eligible ===
-                  true,
-
-                status,
-
-                score,
-
-                teamNames,
-
-                passers:
-                  getLivePassers(
-                    summary
-                  ),
+              // The kickoff itself closes the pick even if the scoreboard
+              // has not supplied any points or passing statistics yet.
+              results[game.id] = {
+                gameId:game.id, status, score,
+                passer:liveRoundPasser(game, existingQbPick?.qbs, summary),
               };
             } catch (
               error
@@ -2400,6 +1518,7 @@ export default function Matchs() {
   }, [
     allWeekGames,
     activePlayoffRound,
+    existingQbPick,
   ]);
 
   /* =========================================================
@@ -2574,33 +1693,33 @@ export default function Matchs() {
      QB AFFICHÉ
      ========================================================= */
 
-  const selectedQb =
-    qbs.find(
-      (qb) =>
-        qb.id ===
-        selectedQbId
-    );
+  const remaining = clock?.eligible_game_ids
+    ? futureGames(games, clock, liveGames, estimatedServerTime(clock)) : [];
+  const gamesToPick = existingQbPick ? [] : remaining;
+  const playoffTeams = pathOptions(gamesToPick, byeTeams, lockedPath);
+  const usedQbs = usedQuarterbacks(history);
+  const availableQbs = availableQBs(qbs.filter(validStarter), gamesToPick, history);
+  const reuse = availableQbs.length > 0 && availableQbs.every(qb =>
+    usedQbs.some(used => used.id === String(qb.espn_athlete_id)));
+  const selectedQb = selectionStillValid(chosenQb, availableQbs) ? chosenQb : null;
+  const selectedQbId = selectedQb?.id;
+  const canChoose = gamesToPick.length > 0 && !existingQbPick;
 
-  /*
-   * Données ESPN temporaires
-   * associées au QB choisi.
-   *
-   * liveGames contient maintenant
-   * TOUS les matchs NFL de la semaine.
-   */
-const liveQbData =
-  existingQbPick
-    ? findQbGameData(
-        existingQbPick,
-        liveGames,
-        allWeekGames,
-        true
-      )
-    : null;
+  useEffect(() => {
+    if (!loaded || !clock?.eligible_game_ids || existingQbPick) return;
+    if (chosenQb && !selectedQb) {
+      setChosenQb(null);
+      setMessage("Ce QB n’est plus disponible. Vérifie les matchs restants et choisis un autre QB.");
+    }
+    if (superBowlPrediction && !playoffTeams.includes(superBowlPrediction)) {
+      setSuperBowlPrediction("");
+      setMessage("Le match de cette équipe a commencé. Vérifie ton parcours et tes choix restants.");
+    }
+  }, [loaded, clock, existingQbPick, chosenQb, selectedQb, superBowlPrediction, playoffTeams]);
 
-  const livePasser =
-    liveQbData?.passer ||
-    null;
+  const selectedGame = allWeekGames.find(game =>
+    [game.home_team, game.away_team].includes(existingQbPick?.qbs?.team));
+  const livePasser = liveGames[selectedGame?.id]?.passer ?? null;
 
   /*
    * Le rating officiel Supabase
@@ -2787,6 +1906,7 @@ const liveQbData =
    * Match en cours.
    */
   const qbGameIsLive =
+    qbNextGame?.game_status !== "post" &&
     qbGameLiveData
       ?.status
       ?.state === "in";
@@ -2798,6 +1918,7 @@ const liveQbData =
    * a toujours priorité sur ESPN.
    */
   const qbGameHasOfficialScore =
+    qbNextGame?.game_status === "post" &&
     qbNextGame
       ?.home_score != null &&
     qbNextGame
@@ -2885,23 +2006,15 @@ const liveQbData =
         return;
       }
 
-      if (activePlayoffRound.status !== "open") {setMessage("Cette ronde est fermée aux soumissions.");return;}
-
-      const gamesToSubmit =
-        games.filter(
-          (game) =>
-            !savedPicks[
-              game.id
-            ]
-        );
+      if (!canChoose || busy) return;
+      const gamesToSubmit = gamesToPick;
 
       /* =====================================================
          VALIDATION QB
          ===================================================== */
 
       if (
-        !existingQbPick &&
-        !selectedQbId
+        !selectedQb
       ) {
         setMessage(
           "Choisis un QB avant de soumettre."
@@ -2915,7 +2028,7 @@ const liveQbData =
          ===================================================== */
 
       if (
-        !superBowlPrediction
+        !playoffTeams.includes(superBowlPrediction)
       ) {
         setMessage(
           "Choisis ta prédiction Super Bowl avant de soumettre."
@@ -2971,9 +2084,9 @@ const liveQbData =
           pick
             .predicted_spread ===
             undefined ||
-          pick
-            .predicted_spread ===
-            ""
+          pick.predicted_spread === "" ||
+          !Number.isInteger(Number(pick.predicted_spread)) ||
+          Number(pick.predicted_spread) < 0
         ) {
           setMessage(
             "Complète tous les matchs avant de soumettre."
@@ -2986,79 +2099,48 @@ const liveQbData =
       if (activePlayoffRound.round_key === "super_bowl" && (superBowlTotal === "" || !Number.isInteger(Number(superBowlTotal)) || Number(superBowlTotal)<0 || Number(superBowlTotal)>2147483647)) {
         setMessage("Indique un total de points entier positif ou nul pour le Super Bowl.");return;
       }
-      const confirmation =
-        window.confirm(
-          `Confirmer la soumission ${activePlayoffRound.round_name}? Tes choix seront irréversibles.`
-        );
-
-      if (
-        !confirmation
-      ) {
+      const missed = games.length - gamesToSubmit.length;
+      const warning = missed ? " · " + missed + (missed === 1 ? " match manqué" : " matchs manqués") + " (0 point)" : "";
+      if (!window.confirm(`Confirmer ${selectedQb.name} et ${gamesToSubmit.length} match(s)${warning} ? Tes choix seront irréversibles.`)) return;
+      // A native confirmation may have blocked the timer across kickoff. Never
+      // trim a prediction and submit the remaining choices without fresh consent.
+      if (futureGames(games, clock, liveGames, estimatedServerTime(clock)).length !== gamesToSubmit.length) {
+        setMessage("Un match vient de commencer. Vérifie les matchs restants avant de confirmer de nouveau.");
+        refresh();
         return;
       }
 
-      const {error: submissionError} = await supabase.rpc("submit_playoff_round", {
-        p_round_id: activePlayoffRound.id,
-        p_qb_id: selectedQbId,
-        p_team: superBowlPrediction,
-        p_super_bowl_total: activePlayoffRound.round_key === "super_bowl" ? Number(superBowlTotal) : null,
-        p_picks: gamesToSubmit.map(game=>({game_id:game.id,picked_team:draftPicks[game.id].picked_team,predicted_spread:Number(draftPicks[game.id].predicted_spread)})),
-      });
-      if (submissionError) {setMessage("Soumission refusée : " + submissionError.message);return;}
-
-      /* =====================================================
-         SOUMISSION TERMINÉE
-         ===================================================== */
-
-      setMessage(
-        `Choix ${activePlayoffRound.round_name} soumis ✅`
-      );
-
-      await loadData();
+      setBusy(true);
+      try {
+        const {error} = await supabase.rpc("submit_playoff_round", {
+          p_round_id: activePlayoffRound.id,
+          p_qb_id: selectedQbId,
+          p_expected_espn_id: String(selectedQb.espn_athlete_id),
+          p_team: superBowlPrediction,
+          p_super_bowl_total: activePlayoffRound.round_key === "super_bowl" ? Number(superBowlTotal) : null,
+          p_picks: gamesToSubmit.map(game => ({
+            game_id: game.id, picked_team: draftPicks[game.id].picked_team,
+            predicted_spread: Number(draftPicks[game.id].predicted_spread),
+          })),
+        });
+        setMessage(error
+          ? "Soumission refusée. Un match a pu commencer ou un titulaire changer. Vérifie les choix restants avant de confirmer de nouveau."
+          : `Choix ${activePlayoffRound.round_name} soumis ✅`);
+      } catch {
+        setMessage("Connexion interrompue. Vérifie l’état de ta soumission avant de réessayer.");
+      } finally {
+        await loadData();
+        refresh();
+        setBusy(false);
+        window.scrollTo({top:0});
+      }
     };
 
-  /* =========================================================
-     FIN SOUMISSION — SÉRIES
-     ========================================================= */
-
-  const gamesToPick =
-    games.filter(
-      (game) =>
-        !savedPicks[
-          game.id
-        ]
-    );
-
-  const submittedGames =
-    games.filter(
-      (game) =>
-        savedPicks[
-          game.id
-        ]
-    );
-
-  /* =========================================================
-     ÉQUIPES ADMISSIBLES — PRÉDICTION SUPER BOWL
-     =========================================================
-     
-     Pour la ronde actuellement affichée, on construit
-     automatiquement la liste à partir des matchs chargés.
-     
-     Une équipe apparaît une seule fois même si les données
-     contiennent accidentellement plusieurs références.
-     ========================================================= */
-
-  const playoffTeams = lockedPath ? [lockedPath] : Array.from(
-    new Set(
-      [...games.flatMap(game=>[game.away_team,game.home_team]), ...byeTeams].filter(Boolean)
-    )
-  ).sort((a, b) =>
-    String(a).localeCompare(String(b))
-  );
-
-  /* =========================================================
-     RENDER
-     ========================================================= */
+  if (!loaded) return <main className="page"><section className="card">
+    {loadError ? <><p role="alert">Impossible de charger tes choix. Vérifie ta connexion.</p>
+      <button className="button-secondary" onClick={loadData}>Réessayer</button></>
+      : <p role="status">Chargement de la ronde…</p>}
+  </section></main>;
 
     return (
     <main
@@ -3083,7 +2165,7 @@ const liveQbData =
         <h1>Mes choix ✅</h1>
 
         <p>
-          🏆 Wild Card
+          🏆 {activePlayoffRound.round_name}
         </p>
       </section>
 
@@ -3092,31 +2174,26 @@ const liveQbData =
           ========================================================= */}
 
       {message && (
-        <section className="card">
+        <section className="card" role="status">
           <p>{message}</p>
         </section>
       )}
 
-      {/* ================= ORDRE QB ================= */}
+      {active && !eligible && !existingQbPick
+        ? <p className="card">Tu ne peux pas participer à cette ronde. Contacte l’Admin pour vérifier ton inscription ou ton parcours.</p>
+        : <RoundStatus games={games} remaining={remaining} submission={existingQbPick}
+            clock={clock} retry={refresh} emptyMenu={canChoose && !availableQbs.length}
+            reuse={reuse} round={activePlayoffRound}/>}
 
-      {selectionOrder.length > 0 && (
-        <SelectionOrderBar
-          players={selectionOrder}
-          currentUserId={user?.id}
-          roundName={activePlayoffRound?.round_name || "Ronde à venir"}
-        />
-      )}
+      {selectionOrder.length > 0 && remaining.length > 0 && <SelectionOrderBar players={selectionOrder}/>}
 
-            {/* =========================================================
-          BLOC PRINCIPAL — QB + PRÉDICTION SUPER BOWL
-          ========================================================= */}
-
+      {(existingQbPick || canChoose) && (
       <div
         style={{
           display: "grid",
           gridTemplateColumns:
             isDesktop &&
-            submittedGames.length > 0
+            existingQbPick
               ? "minmax(0, 2fr) minmax(340px, 1fr)"
               : "minmax(0, 1fr)",
           gap: isDesktop
@@ -3125,7 +2202,7 @@ const liveQbData =
           alignItems: "stretch",
           marginBottom:
             isDesktop &&
-            submittedGames.length > 0
+            existingQbPick
               ? 18
               : 14,
         }}
@@ -3244,10 +2321,7 @@ const liveQbData =
                         1.1,
                     }}
                   >
-                    {
-                      displayedQb
-                        ?.name
-                    }
+                    <QbName qb={displayedQb} selected={existingQbPick.qbs} uncertainty={uncertainty}/>
                   </h2>
 
                   {/* =============================================
@@ -3328,7 +2402,7 @@ const liveQbData =
                           800,
                       }}
                     >
-                      🔄 QB utilisé automatiquement
+                      🔄 {hasOfficialQbRating ? "Remplacement" : "Remplacement provisoire"} · Choix initial : {existingQbPick.qbs.name}
                     </p>
                   )}
 
@@ -4058,17 +3132,8 @@ const liveQbData =
                               overflow: "hidden",
                             }}
                           >
-                            <strong
-                              style={{
-                                fontSize: 16,
-                                overflow: "hidden",
-                                textOverflow:
-                                  "ellipsis",
-                                whiteSpace:
-                                  "nowrap",
-                              }}
-                            >
-                              {selectedQb.name}
+                            <strong style={{fontSize:isMobile ? 15 : 16, minWidth:0, lineHeight:1.2, whiteSpace:"normal", overflowWrap:"anywhere"}}>
+                              <QbName qb={selectedQb} uncertainty={uncertainty}/>
                             </strong>
 
                             <img
@@ -4227,9 +3292,7 @@ const liveQbData =
                                 key={qb.id}
                                 type="button"
                                 onClick={() => {
-                                  setSelectedQbId(
-                                    qb.id
-                                  );
+                                  setChosenQb(qb);
 
                                   setQbMenuOpen(
                                     false
@@ -4273,23 +3336,11 @@ const liveQbData =
                                     flex: 1,
                                     overflow:
                                       "hidden",
+                                    flexWrap: isMobile ? "wrap" : "nowrap",
                                   }}
                                 >
-                                  <strong
-                                    style={{
-                                      minWidth: 0,
-                                      fontSize: 16,
-                                      lineHeight:
-                                        1.15,
-                                      overflow:
-                                        "hidden",
-                                      textOverflow:
-                                        "ellipsis",
-                                      whiteSpace:
-                                        "nowrap",
-                                    }}
-                                  >
-                                    {qb.name}
+                                  <strong style={{minWidth:0, fontSize:isMobile ? 14 : 16, lineHeight:1.2, whiteSpace:"normal", overflowWrap:"anywhere"}}>
+                                    <QbName qb={qb} uncertainty={uncertainty}/>
                                   </strong>
 
                                   <img
@@ -4404,7 +3455,7 @@ const liveQbData =
                             lineHeight: 1.1,
                           }}
                         >
-                          {selectedQb.name}
+                          <QbName qb={selectedQb} uncertainty={uncertainty}/>
                         </h3>
 
                         <div
@@ -4855,21 +3906,8 @@ const liveQbData =
                                 "hidden",
                             }}
                           >
-                            <strong
-                              style={{
-                                fontSize:
-                                  isMobile
-                                    ? 15
-                                    : 16,
-                                overflow:
-                                  "hidden",
-                                textOverflow:
-                                  "ellipsis",
-                                whiteSpace:
-                                  "nowrap",
-                              }}
-                            >
-                              {selectedQb.name}
+                            <strong style={{fontSize:isMobile ? 15 : 16, minWidth:0, lineHeight:1.2, whiteSpace:"normal", overflowWrap:"anywhere"}}>
+                              <QbName qb={selectedQb} uncertainty={uncertainty}/>
                             </strong>
 
                             <img
@@ -5046,9 +4084,7 @@ const liveQbData =
                                 key={qb.id}
                                 type="button"
                                 onClick={() => {
-                                  setSelectedQbId(
-                                    qb.id
-                                  );
+                                  setChosenQb(qb);
                                   setQbMenuOpen(
                                     false
                                   );
@@ -5093,26 +4129,11 @@ const liveQbData =
                                     flex: 1,
                                     overflow:
                                       "hidden",
+                                    flexWrap: isMobile ? "wrap" : "nowrap",
                                   }}
                                 >
-                                  <strong
-                                    style={{
-                                      minWidth: 0,
-                                      fontSize:
-                                        isMobile
-                                          ? 14
-                                          : 16,
-                                      lineHeight:
-                                        1.15,
-                                      overflow:
-                                        "hidden",
-                                      textOverflow:
-                                        "ellipsis",
-                                      whiteSpace:
-                                        "nowrap",
-                                    }}
-                                  >
-                                    {qb.name}
+                                  <strong style={{minWidth:0, fontSize:isMobile ? 14 : 16, lineHeight:1.2, whiteSpace:"normal", overflowWrap:"anywhere"}}>
+                                    <QbName qb={qb} uncertainty={uncertainty}/>
                                   </strong>
 
                                   <img
@@ -5250,12 +4271,9 @@ const liveQbData =
                       lineHeight: 1.45,
                     }}
                   >
-                    ✅ Seuls les QB actifs dont
-                    l'équipe joue cette semaine
-                    sont affichés. Un QB ne peut
-                    être choisi qu'une seule fois
-                    par semaine et ne peut pas être
-                    réutilisé.
+                    {usedQbs.length
+                      ? "QB déjà utilisés en séries · " + usedQbs.map(qb => qb.name).join(", ")
+                      : "Aucun QB utilisé en séries. Plusieurs joueurs peuvent choisir le même QB."}
                   </div>
                 )}
               </div>
@@ -5267,7 +4285,7 @@ const liveQbData =
             PRÉDICTION SUPER BOWL
             ========================================================= */}
 
-        {submittedGames.length > 0 ? (
+        {existingQbPick ? (
           /* =======================================================
              VERSION POST-SOUMISSION
              ======================================================= */
@@ -5419,7 +4437,9 @@ const liveQbData =
                 lineHeight: 1.5,
               }}
             >
-              Choisis l&apos;équipe que tu prédis gagnante du Super Bowl.
+              {lockedPath
+                ? "Ton parcours continue avec " + lockedPath + "."
+                : "Choisis l’équipe que tu prédis gagnante du Super Bowl."}
             </p>
 
             <div
@@ -5435,6 +4455,7 @@ const liveQbData =
               <button
                 type="button"
                 className="input"
+                disabled={!!lockedPath}
                 onClick={() =>
                   setSuperBowlMenuOpen(
                     (prev) =>
@@ -5536,9 +4557,7 @@ const liveQbData =
                     flexShrink: 0,
                   }}
                 >
-                  {superBowlMenuOpen
-                    ? "▲"
-                    : "▼"}
+                  {lockedPath ? "🔒" : superBowlMenuOpen ? "▲" : "▼"}
                 </span>
               </button>
 
@@ -5678,6 +4697,7 @@ const liveQbData =
 
       </div>
 
+      )}
       {/* =========================================================
           FIN BLOC PRINCIPAL — QB + PRÉDICTION SUPER BOWL
           ========================================================= */}
@@ -6153,6 +5173,7 @@ const liveQbData =
                     <input
                       type="number"
                       inputMode="numeric"
+                      min="0" step="1"
                       value={
                         pick.predicted_spread ??
                         ""
@@ -6224,8 +5245,7 @@ const liveQbData =
 
       {/* ================= SOUMISSION ================= */}
 
-      {(gamesToPick.length > 0 ||
-        !existingQbPick) && (
+      {canChoose && (
         <section className="card">
           {activePlayoffRound?.round_key === "super_bowl" && (
           <div style={{marginBottom:16}}>
@@ -6236,6 +5256,7 @@ const liveQbData =
         )}
         <button
             className="button"
+            disabled={busy || !availableQbs.length}
             onClick={submitEverything}
             style={{
               width: "100%",
@@ -6244,7 +5265,7 @@ const liveQbData =
                 : 20,
             }}
           >
-            Soumettre mon QB et mes choix
+            {busy ? "Soumission en cours…" : "Soumettre mon QB et mes choix"}
           </button>
 
           <p
@@ -6257,12 +5278,12 @@ const liveQbData =
           </p>
         </section>
       )}
-      <PersonalPlayoffTree
+      {existingQbPick && <PersonalPlayoffTree
         userId={user?.id}
         currentRound={activePlayoffRound}
         teams={teams}
         refreshKey={savedPicks}
-      />
+      />}
 
     </main>
   );

@@ -4,7 +4,7 @@ const empty = Object.freeze({});
 
 // Refresh the small read model even after submission, when the catalogue
 // subscription has stopped. No provider request or menu write is involved.
-export function useQbUncertainty(client, userId, week, menuOpen) {
+export function useQbUncertainty(client, userId, week, menuOpen, playoffs = false) {
   const [result, setResult] = useState(null);
   useEffect(() => {
     if (!userId || !week) return;
@@ -24,7 +24,7 @@ export function useQbUncertainty(client, userId, week, menuOpen) {
           next = Math.min(next, kickoff);
         }
       }
-      setResult({ userId, week, data: upcoming });
+      setResult({ userId, week, playoffs, data: upcoming });
       if (Number.isFinite(next)) {
         expiry = window.setTimeout(() => showUpcoming(data), next - now);
       }
@@ -33,9 +33,11 @@ export function useQbUncertainty(client, userId, week, menuOpen) {
       if (document.hidden) return;
       const request = ++version;
       try {
-        const { data, error } = await client.rpc('read_regular_qb_uncertainty', {
-          p_season: await client.regularSeason(), p_week: week,
-        });
+        const { data, error } = playoffs
+          ? await client.rpc('read_playoff_qb_uncertainty', { p_round_id: week })
+          : await client.rpc('read_regular_qb_uncertainty', {
+            p_season: await client.regularSeason(), p_week: week,
+          });
         if (!cancelled && request === version && !error && data) {
           showUpcoming(data);
         }
@@ -54,8 +56,8 @@ export function useQbUncertainty(client, userId, week, menuOpen) {
       window.removeEventListener('focus', refresh);
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, [client, userId, week, menuOpen]);
-  return result && result.userId === userId && result.week === week ? result.data : empty;
+  }, [client, userId, week, menuOpen, playoffs]);
+  return result && result.userId === userId && result.playoffs === playoffs && result.week === week ? result.data : empty;
 }
 
 // The slot UUID survives a replacement. Its athlete ID must match too.
