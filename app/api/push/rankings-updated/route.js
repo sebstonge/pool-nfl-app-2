@@ -1,11 +1,10 @@
 import {createClient} from '@supabase/supabase-js';
 import {loadLifecycle,regularIsOpen} from '../../../../lib/lifecycle/context.mjs';
-import {deliverRankingEvents} from '../../../../lib/notifications/rankingDelivery.mjs';
-import {sendRegularPushToUser} from '../../../../lib/pushNotifications';
+import {rankingQueueReport} from '../../../../lib/notifications/rankingDelivery.mjs';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
 
-// Delivery/recovery only. Publishing is atomic with weekly_scores in the Admin RPC.
+// Queue report only. Morning delivery belongs to the daily cron. Publishing is atomic with weekly_scores in the Admin RPC.
 export async function POST(request) {
  const token=request.headers.get('authorization')?.match(/^Bearer (.+)$/)?.[1];
  if(!token)return Response.json({error:'Non autorisé'},{status:401});
@@ -20,7 +19,7 @@ export async function POST(request) {
   if(!regularIsOpen(context))return Response.json({skipped:'regular_closed'});
   const body=await request.json();
   if(!Number.isInteger(body.week)||body.week!==context.current_week||body.season!=null&&body.season!==context.current_season)return Response.json({error:'Contexte régulier périmé.'},{status:409});
-  const result=await deliverRankingEvents(client,sendRegularPushToUser,{season:context.current_season,week:body.week});
+  const result=await rankingQueueReport(client,{season:context.current_season,week:body.week});
   return Response.json({success:result.failed===0,...result});
  }catch(error){console.error('[Ranking delivery]',error.message);return Response.json({error:'Envoi des classements indisponible.'},{status:500});}
 }

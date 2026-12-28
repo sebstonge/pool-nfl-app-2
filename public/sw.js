@@ -13,6 +13,7 @@ self.addEventListener("push", (event) => {
   const title = data.title || "Pool NFL";
 
   const options = {
+    ...(data.tag ? { tag: data.tag } : {}),
     body: data.body || "Nouvelle notification",
     icon: data.icon || "/icon-192.png",
     badge: data.badge || "/icon-192.png",
