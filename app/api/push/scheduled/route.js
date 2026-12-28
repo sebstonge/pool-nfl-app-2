@@ -1,4 +1,4 @@
-import {deliverRankingEvent} from '../../../../lib/notifications/rankingDelivery.mjs';
+import {morningResults} from '../../../../lib/notifications/morningResults.mjs';
 import {regularClient} from "../../../../lib/seasons/regularClient.mjs";
 import {loadRegularOrder,remainingSelectionOrder} from "../../../../lib/seasons/selectionOrder.mjs";
 import { loadLifecycle, regularIsOpen } from '../../../../lib/lifecycle/context.mjs';
@@ -8,6 +8,7 @@ import {
 
 import {
   sendRegularPushToUser as sendPushToUser,
+  sendPushToUser as sendPlayoff,
 } from "../../../../lib/pushNotifications";
 
 export const runtime =
@@ -46,159 +47,7 @@ const rawAdmin =
     }
   );
 
-/*
- * =========================================================
- * FORMAT DU RANG
- * =========================================================
- */
-
-function formatRank(rank) {
-  if (rank === 1) {
-    return "1er";
-  }
-
-  return `${rank}e`;
-}
-
-/*
- * =========================================================
- * CONTENU NOTIFICATION CLASSEMENT
- * =========================================================
- */
-
-async function getRankingNotification(
-  supabaseAdmin,
-  event
-) {
-  const {
-    data: weeklyScores,
-    error: scoresError,
-  } =
-    await supabaseAdmin
-      .from(
-        "weekly_scores"
-      )
-      .select(
-        `
-          user_id,
-          final_score
-        `
-      )
-      .eq(
-        "week",
-        event.week
-      );
-
-  if (scoresError) {
-    throw scoresError;
-  }
-
-  if (
-    !weeklyScores ||
-    weeklyScores.length === 0
-  ) {
-    throw new Error(
-      `Aucun classement pour la semaine ${event.week}.`
-    );
-  }
-
-  /*
-   * =====================================================
-   * TRI DU CLASSEMENT
-   * =====================================================
-   */
-
-  const standings =
-    [...weeklyScores]
-      .map(
-        (row) => ({
-          ...row,
-
-          final_score:
-            Number(
-              row.final_score ||
-                0
-            ),
-        })
-      )
-      .sort(
-        (a, b) =>
-          b.final_score -
-          a.final_score
-      );
-
-  const playerIndex =
-    standings.findIndex(
-      (row) =>
-        row.user_id ===
-        event.user_id
-    );
-
-  if (
-    playerIndex === -1
-  ) {
-    throw new Error(
-      "Joueur absent du classement."
-    );
-  }
-
-  const playerStanding =
-    standings[
-      playerIndex
-    ];
-
-  const rank =
-    playerIndex + 1;
-
-  const score =
-    playerStanding
-      .final_score;
-
-  const rankText =
-    formatRank(
-      rank
-    );
-
-  const scoreText =
-    score.toFixed(
-      3
-    );
-
-  /*
-   * =====================================================
-   * CONTEXTE DU/DES MATCHS
-   * =====================================================
-   *
-   * 1 seul match modifié :
-   * Après Ravens @ Bengals...
-   *
-   * Plusieurs matchs modifiés :
-   * Après les derniers matchs...
-   * =====================================================
-   */
-
-  const contextText =
-    event.game_label
-      ? `Après ${event.game_label}`
-      : "Après les derniers matchs";
-
-  return {
-    title:
-      "🏆 Classements mis à jour",
-
-    body:
-      `${contextText}, tu es ${rankText} cette semaine avec ${scoreText} pts.`,
-
-    url:
-      "/classements",
-  };
-}
-
-/*
- * =========================================================
- * ROUTE CRON
- * =========================================================
- */
+export const maxDuration = 60;
 
 export async function GET(
   request
@@ -239,7 +88,9 @@ export async function GET(
      * =====================================================
      */
 
-    if (!regularIsOpen(await loadLifecycle(supabaseAdmin))) return Response.json({ skipped: 'regular_closed' });
+    const context=await loadLifecycle(rawAdmin);
+    const summary=await morningResults(rawAdmin,context,sendPushToUser,sendPlayoff,()=>new Date());
+    if (!regularIsOpen(context)) return Response.json({success:!summary.failed,...summary});
 
     const now =
       new Date()
@@ -264,18 +115,15 @@ export async function GET(
             id,
             event_key,
             season,
-            ranking_payload,
-            ranking_attempted_at,
             user_id,
             notification_type,
             week,
-            game_label,
             scheduled_for,
             sent_at,
             status
           `
         )
-        .not("notification_type", "in", "(qb_final,regular_five_hour,playoff_open,playoff_h24,playoff_morning)")
+        .not("notification_type", "in", "(qb_final,rankings_updated,rankings_update,playoff_ranking,playoff_qb_final,regular_five_hour,playoff_open,playoff_h24,playoff_morning)")
         .eq(
           "status",
           "pending"
@@ -307,45 +155,7 @@ export async function GET(
       throw eventsError;
     }
 
-    /*
-     * =====================================================
-     * RIEN À ENVOYER
-     * =====================================================
-     */
-
-    if (
-      !events ||
-      events.length === 0
-    ) {
-      return Response.json({
-        success:
-          true,
-
-        processed:
-          0,
-
-        sent:
-          0,
-
-        message:
-          "Aucune notification programmée à envoyer.",
-      });
-    }
-
-    /*
-     * =====================================================
-     * TRAITEMENT
-     * =====================================================
-     */
-
-    let sentCount =
-      0;
-
-    let noSubscriptionCount =
-      0;
-
-    let failedCount =
-      0;
+    let {sent:sentCount, noSubscription:noSubscriptionCount, failed:failedCount}=summary;
 
     const results =
       [];
@@ -387,25 +197,6 @@ export async function GET(
 
           url =
             "/";
-        }
-
-        /*
-         * =================================================
-         * CLASSEMENT
-         * =================================================
-         */
-
-        if (
-          event.notification_type ===
-          "rankings_updated"
-        ) {
-          const payload = event.ranking_payload || await getRankingNotification(supabaseAdmin,event);
-          const delivery = await deliverRankingEvent(supabaseAdmin,event,sendPushToUser,{payload});
-          if(delivery.sent>0)sentCount++;
-          failedCount+=delivery.failed;
-          noSubscriptionCount+=delivery.noSubscription;
-          results.push(delivery);
-          continue;
         }
 
         /*
@@ -596,11 +387,9 @@ export async function GET(
      */
 
     return Response.json({
-      success:
-        true,
-
-      processed:
-        events.length,
+      success: failedCount===0,
+      processed: events.length,
+      summary,
 
       sent:
         sentCount,
